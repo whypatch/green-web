@@ -1,0 +1,6 @@
+{
+  "name": "Kestrel Home",
+  "description": "Custom residential installation studio showcasing architectural millwork, lighting, built-ins, flooring, and online project quote requests.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

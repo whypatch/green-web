@@ -1,0 +1,166 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner() {
+      return isVerifiedUser() &&
+        request.auth.token.email.lower() == 'patricklc2006@gmail.com';
+    }
+
+    function isAdmin() {
+      return isOwner() || (isVerifiedUser() && (
+        request.auth.token.email.lower() == 'gphsllc@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      ));
+    }
+
+    function isAllowedServiceList(services) {
+      return services is list &&
+        services.size() >= 1 &&
+        services.size() <= 10 &&
+        services[0] is string &&
+        services.hasOnly([
+          'attic-insulation',
+          'attics-radiant',
+          'radiant-barrier-knee-walls',
+          'attic-vacuum-airseal-blowin',
+          'crawl-space-insulation',
+          'crawl-space-encapsulation',
+          'airseal-weatherization',
+          'walls-new-construction',
+          'removal-mold-prevention',
+          'junk-removal',
+          'mold-prevention-plans'
+        ]);
+    }
+
+    // --- Validation Blueprint for QuoteRequest ---
+    function isValidQuote(data) {
+      return data.keys().hasAll([
+          'referenceCode', 'customerName', 'customerEmail', 'customerPhone',
+          'postalCode', 'propertyType', 'services', 'dukeEnergyCustomer',
+          'timeline', 'budgetRange', 'estimatedSqFt', 'projectNotes',
+          'status', 'ownerId', 'adminNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'referenceCode', 'customerName', 'customerEmail', 'customerPhone',
+          'postalCode', 'propertyType', 'services', 'dukeEnergyCustomer',
+          'timeline', 'budgetRange', 'estimatedSqFt', 'estimatedAtticInches', 'projectNotes',
+          'status', 'ownerId', 'adminNotes', 'createdAt', 'updatedAt'
+        ]) &&
+        (!('estimatedAtticInches' in data) ||
+          data.estimatedAtticInches == null ||
+          ((data.estimatedAtticInches is int || data.estimatedAtticInches is float) &&
+            data.estimatedAtticInches >= 0 &&
+            data.estimatedAtticInches <= 36)) &&
+        data.referenceCode is string &&
+        data.referenceCode.size() >= 6 &&
+        data.referenceCode.size() <= 16 &&
+        data.referenceCode.matches('^GP-[A-Z0-9]{4,10}$') &&
+        data.customerName is string &&
+        data.customerName.size() >= 2 &&
+        data.customerName.size() <= 100 &&
+        data.customerEmail is string &&
+        data.customerEmail.size() >= 5 &&
+        data.customerEmail.size() <= 160 &&
+        data.customerEmail.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$') &&
+        data.customerPhone is string &&
+        data.customerPhone.size() >= 7 &&
+        data.customerPhone.size() <= 32 &&
+        data.customerPhone.matches('^[0-9+()\\-\\s.]{7,32}$') &&
+        data.postalCode is string &&
+        data.postalCode.size() >= 3 &&
+        data.postalCode.size() <= 20 &&
+        data.postalCode.matches('^[a-zA-Z0-9\\s\\-]{3,20}$') &&
+        data.propertyType in ['single-family', 'townhome-condo', 'new-construction', 'addition-remodel'] &&
+        isAllowedServiceList(data.services) &&
+        data.dukeEnergyCustomer in ['yes', 'no', 'unsure'] &&
+        data.timeline in ['urgent', 'standard', 'planning'] &&
+        data.budgetRange in ['custom-sq-ft', 'under-2.5k', '2.5k-6k', '6k-15k', '15k-plus'] &&
+        (data.estimatedSqFt is int || data.estimatedSqFt is float) &&
+        data.estimatedSqFt >= 50 &&
+        data.estimatedSqFt <= 25000 &&
+        data.projectNotes is string &&
+        data.projectNotes.size() >= 10 &&
+        data.projectNotes.size() <= 2000 &&
+        data.status in ['new', 'reviewing', 'scheduled', 'quoted', 'archived'] &&
+        data.ownerId is string &&
+        data.ownerId.size() >= 1 &&
+        data.ownerId.size() <= 128 &&
+        data.ownerId.matches('^[a-zA-Z0-9_\\-]+$') &&
+        data.adminNotes is string &&
+        data.adminNotes.size() <= 1000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /quotes/{quoteId} {
+      allow get: if isValidId(quoteId) && (
+        (isVerifiedUser() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+
+      allow list: if (
+        (isVerifiedUser() && existing().ownerId == request.auth.uid) ||
+        isAdmin()
+      );
+
+      allow create: if isValidId(quoteId) &&
+        isValidQuote(incoming()) &&
+        incoming().status == 'new' &&
+        incoming().adminNotes == '' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (!isSignedIn() && incoming().ownerId == 'guest') ||
+          (isVerifiedUser() && incoming().ownerId == request.auth.uid)
+        );
+
+      allow update: if isValidId(quoteId) &&
+        isValidQuote(incoming()) &&
+        isAdmin() &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().referenceCode == existing().referenceCode &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNotes', 'updatedAt']);
+
+      allow delete: if isValidId(quoteId) && isOwner();
+    }
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (
+        (isVerifiedUser() && request.auth.uid == adminId) ||
+        isAdmin()
+      );
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+  }
+}

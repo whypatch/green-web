@@ -1,0 +1,202 @@
+{
+  "entities": {
+    "QuoteRequest": {
+      "title": "QuoteRequest",
+      "description": "An online insulation and weatherization quote request submitted to Green Planet Insulation, LLC.",
+      "type": "object",
+      "properties": {
+        "referenceCode": {
+          "type": "string",
+          "description": "Human-readable quote tracking reference code.",
+          "minLength": 6,
+          "maxLength": 16,
+          "pattern": "^GP-[A-Z0-9]{4,10}$"
+        },
+        "customerName": {
+          "type": "string",
+          "description": "Full name of the homeowner, builder, or business contact.",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "customerEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Contact email address for sending the formal estimate.",
+          "minLength": 5,
+          "maxLength": 160,
+          "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$"
+        },
+        "customerPhone": {
+          "type": "string",
+          "description": "Contact telephone number for scheduling on-site inspection.",
+          "minLength": 7,
+          "maxLength": 32,
+          "pattern": "^[0-9+()\\-\\s.]{7,32}$"
+        },
+        "postalCode": {
+          "type": "string",
+          "description": "Property ZIP or postal code.",
+          "minLength": 3,
+          "maxLength": 20,
+          "pattern": "^[a-zA-Z0-9\\s\\-]{3,20}$"
+        },
+        "propertyType": {
+          "type": "string",
+          "description": "Type of residential property.",
+          "enum": [
+            "single-family",
+            "townhome-condo",
+            "new-construction",
+            "addition-remodel"
+          ]
+        },
+        "services": {
+          "type": "array",
+          "description": "Selected Green Planet Insulation service identifiers (1 to 10 items)."
+        },
+        "dukeEnergyCustomer": {
+          "type": "string",
+          "description": "Whether the property is served by Duke Energy for rebate eligibility.",
+          "enum": [
+            "yes",
+            "no",
+            "unsure"
+          ]
+        },
+        "timeline": {
+          "type": "string",
+          "description": "Target project start timeframe.",
+          "enum": [
+            "urgent",
+            "standard",
+            "planning"
+          ]
+        },
+        "budgetRange": {
+          "type": "string",
+          "description": "Pricing method or estimated investment tier.",
+          "enum": [
+            "custom-sq-ft",
+            "under-2.5k",
+            "2.5k-6k",
+            "6k-15k",
+            "15k-plus"
+          ]
+        },
+        "estimatedSqFt": {
+          "type": "number",
+          "description": "Approximate project area in square feet."
+        },
+        "estimatedAtticInches": {
+          "type": "number",
+          "description": "Estimated existing inches of insulation in the attic (0 to 36) when an attic service is selected."
+        },
+        "projectNotes": {
+          "type": "string",
+          "description": "Scope details such as attic access, crawl space moisture, or removal needs.",
+          "minLength": 10,
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "description": "Workflow state of the quote request.",
+          "enum": [
+            "new",
+            "reviewing",
+            "scheduled",
+            "quoted",
+            "archived"
+          ]
+        },
+        "ownerId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID if signed in, or 'guest' for public inquiries.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "adminNotes": {
+          "type": "string",
+          "description": "Internal estimator notes recorded by Lee Estep or Christopher Boles.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the quote request was submitted."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last status or notes update."
+        }
+      },
+      "required": [
+        "referenceCode",
+        "customerName",
+        "customerEmail",
+        "customerPhone",
+        "postalCode",
+        "propertyType",
+        "services",
+        "dukeEnergyCustomer",
+        "timeline",
+        "budgetRange",
+        "estimatedSqFt",
+        "projectNotes",
+        "status",
+        "ownerId",
+        "adminNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized Green Planet Insulation team account record.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "description": "Assigned administrative role.",
+          "enum": [
+            "owner",
+            "estimator"
+          ]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when admin access was granted."
+        }
+      },
+      "required": [
+        "email",
+        "role",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/quotes/{quoteId}": {
+      "schema": {
+        "$ref": "#/entities/QuoteRequest"
+      },
+      "description": "Customer insulation quote requests containing contact PII and project scope."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Admin directory used for role verification."
+    }
+  }
+}
