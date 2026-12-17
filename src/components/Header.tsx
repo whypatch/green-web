@@ -29,9 +29,9 @@ export const Header: React.FC<HeaderProps> = ({ onRequestQuote }) => {
         {/* Zone 1: Single-element Brand Wordmark */}
         <a
           href="#top"
-          className="font-display text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] rounded"
+          className="font-display text-base sm:text-lg font-bold tracking-tight text-[#0F172A] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15803D] rounded"
         >
-          Green Planet Insulation
+          Green Planet Home Insulation LLC
         </a>
 
         {/* Zone 2: 4 concise single-line text links */}

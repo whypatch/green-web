@@ -82,9 +82,9 @@ export const Hero: React.FC<HeroProps> = ({ onRequestQuote, onSelectZoneForQuote
               </h1>
 
               <p className="text-base md:text-lg text-slate-600 leading-relaxed max-w-[56ch] mb-6">
-                Welcome to {COMPANY_INFO.dbaName}. We insulate attics, crawl spaces, walls, and new
-                residential construction using today&apos;s coded insulation products—helping seal
-                off escaping emissions and lower high utility costs.
+                Welcome to {COMPANY_INFO.legalName}. We insulate attics, crawl spaces, walls, and
+                new residential construction using today&apos;s coded insulation products—helping
+                seal off escaping emissions and lower high utility costs.
               </p>
 
               <div className="p-4 rounded-xl bg-white border border-slate-200 mb-7">

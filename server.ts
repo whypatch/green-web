@@ -49,9 +49,26 @@ const SERVICE_LABELS: Record<string, string> = {
 
 const DATA_DIR = path.resolve(__dirname, 'data');
 const SETTINGS_PATH = path.resolve(DATA_DIR, 'notification-settings.json');
+const SITE_SETTINGS_PATH = path.resolve(DATA_DIR, 'site-settings.json');
+const DEFAULT_FACEBOOK_URL =
+  'https://www.facebook.com/search/pages/?q=Green%20Planet%20Insulation%20LLC';
+const ALLOWED_FACEBOOK_HOSTS = new Set([
+  'facebook.com',
+  'www.facebook.com',
+  'm.facebook.com',
+  'web.facebook.com',
+  'fb.com',
+  'www.fb.com',
+]);
 
 interface NotificationSettings {
   recipients: string[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+interface SiteSettings {
+  facebookUrl: string;
   updatedAt: string;
   updatedBy: string;
 }
@@ -139,6 +156,61 @@ function writeNotificationSettings(recipients: string[], updatedBy: string): Not
   return next;
 }
 
+function sanitizeFacebookUrl(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  let trimmed = input.trim().slice(0, 300);
+  if (!trimmed) return null;
+  if (!/^https?:\/\//i.test(trimmed)) {
+    trimmed = `https://${trimmed}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    if (!ALLOWED_FACEBOOK_HOSTS.has(parsed.hostname.toLowerCase())) return null;
+    parsed.protocol = 'https:';
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function readSiteSettings(): SiteSettings {
+  try {
+    if (fs.existsSync(SITE_SETTINGS_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(SITE_SETTINGS_PATH, 'utf8')) as Partial<SiteSettings>;
+      const facebookUrl = sanitizeFacebookUrl(parsed.facebookUrl);
+      if (facebookUrl) {
+        return {
+          facebookUrl,
+          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+          updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : OWNER_EMAIL,
+        };
+      }
+    }
+  } catch {
+    // Fall back to default
+  }
+  const fromEnv = sanitizeFacebookUrl(process.env.FACEBOOK_PAGE_URL);
+  return {
+    facebookUrl: fromEnv || DEFAULT_FACEBOOK_URL,
+    updatedAt: new Date().toISOString(),
+    updatedBy: 'system-default',
+  };
+}
+
+function writeSiteSettings(facebookUrl: string, updatedBy: string): SiteSettings {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  const next: SiteSettings = {
+    facebookUrl,
+    updatedAt: new Date().toISOString(),
+    updatedBy,
+  };
+  fs.writeFileSync(SITE_SETTINGS_PATH, JSON.stringify(next, null, 2), 'utf8');
+  return next;
+}
+
 function detectEmailProvider(): 'resend' | 'smtp' | 'unconfigured' {
   if (process.env.RESEND_API_KEY && process.env.RESEND_API_KEY.trim()) {
     return 'resend';
@@ -180,7 +252,9 @@ async function sendEmailToRecipients(
 
   if (provider === 'resend') {
     const apiKey = process.env.RESEND_API_KEY!.trim();
-    const from = (process.env.RESEND_FROM || 'Green Planet Insulation <onboarding@resend.dev>').trim();
+    const from = (
+      process.env.RESEND_FROM || 'Green Planet Home Insulation LLC <onboarding@resend.dev>'
+    ).trim();
     const response = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
@@ -227,7 +301,7 @@ async function sendEmailToRecipients(
       auth: { user, pass },
     });
 
-    const from = (process.env.SMTP_FROM || `Green Planet Insulation <${user}>`).trim();
+    const from = (process.env.SMTP_FROM || `Green Planet Home Insulation LLC <${user}>`).trim();
     await transporter.sendMail({
       from,
       to: recipients.join(', '),
@@ -317,6 +391,28 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  app.get('/api/site-settings', (_req, res) => {
+    const settings = readSiteSettings();
+    res.json({ facebookUrl: settings.facebookUrl });
+  });
+
+  app.put('/api/site-settings', requireOwnerAuth, (req: AuthenticatedRequest, res) => {
+    const facebookUrl = sanitizeFacebookUrl(req.body?.facebookUrl);
+    if (!facebookUrl) {
+      res.status(400).json({
+        error: 'Please enter a valid Facebook URL (e.g., https://www.facebook.com/YourPage).',
+      });
+      return;
+    }
+    const updatedBy = req.authToken?.email || OWNER_EMAIL;
+    const saved = writeSiteSettings(facebookUrl, updatedBy);
+    res.json({
+      facebookUrl: saved.facebookUrl,
+      updatedAt: saved.updatedAt,
+      updatedBy: saved.updatedBy,
+    });
+  });
+
   app.get('/api/notification-settings', requireTeamAuth, (req: AuthenticatedRequest, res) => {
     const settings = readNotificationSettings();
     const email = (req.authToken?.email || '').toLowerCase();
@@ -351,10 +447,10 @@ async function startServer() {
     try {
       const result = await sendEmailToRecipients(
         settings.recipients,
-        'Green Planet Insulation — Quote Email Notification Test',
+        'Green Planet Home Insulation LLC — Quote Email Notification Test',
         `This is a test notification sent by ${req.authToken?.email || OWNER_EMAIL}. New customer quote requests will be emailed to: ${settings.recipients.join(', ')}.`,
         `<div style="font-family:sans-serif;max-width:560px;padding:16px;color:#0F172A;">
-          <h2 style="margin:0 0 8px;">Green Planet Insulation — Notification Test</h2>
+          <h2 style="margin:0 0 8px;">Green Planet Home Insulation LLC — Notification Test</h2>
           <p style="margin:0 0 12px;color:#475569;">Triggered by ${escapeHtml(req.authToken?.email || OWNER_EMAIL)}.</p>
           <p style="margin:0;">Active recipient list (${settings.recipients.length}): <strong>${escapeHtml(settings.recipients.join(', '))}</strong></p>
         </div>`,
@@ -442,7 +538,7 @@ async function startServer() {
     const htmlBody = `
       <div style="font-family:Arial,sans-serif;max-width:600px;color:#0F172A;line-height:1.5;">
         <h2 style="margin:0 0 12px;color:#15803D;">New Quote Request: ${escapeHtml(referenceCode)}</h2>
-        <p style="margin:0 0 16px;">A customer submitted a quote request on the Green Planet Insulation website.</p>
+        <p style="margin:0 0 16px;">A customer submitted a quote request on the Green Planet Home Insulation LLC website.</p>
         <table style="width:100%;border-collapse:collapse;margin-bottom:16px;font-size:14px;">
           <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Customer</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;font-weight:600;">${escapeHtml(customerName)}</td></tr>
           <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Email</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(customerEmail)}</td></tr>

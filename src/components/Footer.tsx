@@ -1,12 +1,18 @@
 import React from 'react';
+import { ExternalLink } from 'lucide-react';
 import { COMPANY_INFO } from '../data/catalog';
 
 interface FooterProps {
+  facebookUrl: string;
   onOpenOwnerPortal: () => void;
   isTeamSignedIn: boolean;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onOpenOwnerPortal, isTeamSignedIn }) => {
+export const Footer: React.FC<FooterProps> = ({
+  facebookUrl,
+  onOpenOwnerPortal,
+  isTeamSignedIn,
+}) => {
   return (
     <footer className="bg-[#0F172A] text-slate-300 py-14">
       <div className="max-w-[1200px] mx-auto px-6">
@@ -16,9 +22,9 @@ export const Footer: React.FC<FooterProps> = ({ onOpenOwnerPortal, isTeamSignedI
               {COMPANY_INFO.legalName}
             </p>
             <p className="text-sm text-slate-400 leading-relaxed max-w-sm">
-              {COMPANY_INFO.dbaName} — Established in {COMPANY_INFO.established} by{' '}
-              {COMPANY_INFO.founder}. Serving residential homes, new construction, and home
-              remodels with quality coded insulation products.
+              Established in {COMPANY_INFO.established} by {COMPANY_INFO.founder}. Serving
+              residential homes, new construction, and home remodels with quality coded insulation
+              products.
             </p>
           </div>
 
@@ -68,6 +74,20 @@ export const Footer: React.FC<FooterProps> = ({ onOpenOwnerPortal, isTeamSignedI
                 {COMPANY_INFO.email}
               </a>
             </p>
+            <div className="pt-2">
+              <a
+                href={facebookUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-2 text-xs font-semibold text-white hover:text-[#4ADE80] transition-colors"
+              >
+                <svg aria-hidden="true" className="w-4 h-4 fill-current text-[#60A5FA]" viewBox="0 0 24 24">
+                  <path d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.84c0-2.52 1.49-3.91 3.78-3.91 1.09 0 2.24.2 2.24.2v2.47h-1.26c-1.24 0-1.63.78-1.63 1.57v1.89h2.78l-.44 2.91h-2.34V22c4.78-.76 8.43-4.92 8.43-9.94Z" />
+                </svg>
+                <span>See Our Actual Jobs on Facebook</span>
+                <ExternalLink className="w-3.5 h-3.5 text-slate-400" />
+              </a>
+            </div>
           </div>
         </div>
 

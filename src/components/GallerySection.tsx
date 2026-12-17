@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowRight, Maximize2, X } from 'lucide-react';
+import { ArrowRight, ExternalLink, Maximize2, X } from 'lucide-react';
 import { GALLERY_PROJECTS, GalleryCategory, GalleryProject, ServiceId } from '../data/catalog';
 import { ThermalDiagram } from './ThermalDiagram';
 
 interface GallerySectionProps {
+  facebookUrl: string;
   onRequestSimilarQuote: (serviceId: ServiceId, projectTitle: string) => void;
 }
 
@@ -15,7 +16,10 @@ const FILTER_TABS: { id: GalleryCategory; label: string }[] = [
   { id: 'walls-new-construction', label: 'Walls & New Builds' },
 ];
 
-export const GallerySection: React.FC<GallerySectionProps> = ({ onRequestSimilarQuote }) => {
+export const GallerySection: React.FC<GallerySectionProps> = ({
+  facebookUrl,
+  onRequestSimilarQuote,
+}) => {
   const [activeCategory, setActiveCategory] = useState<GalleryCategory>('all');
   const [selectedProject, setSelectedProject] = useState<GalleryProject | null>(null);
 
@@ -141,6 +145,43 @@ export const GallerySection: React.FC<GallerySectionProps> = ({ onRequestSimilar
               </article>
             );
           })}
+        </div>
+
+        {/* Actual Completed Job Photos on Facebook */}
+        <div className="mt-10 p-6 md:p-8 rounded-2xl bg-white border border-slate-200 flex flex-col md:flex-row md:items-center justify-between gap-6">
+          <div className="flex items-start gap-4">
+            <div
+              aria-hidden="true"
+              className="w-11 h-11 rounded-xl bg-[#1877F2]/10 text-[#1877F2] flex items-center justify-center shrink-0"
+            >
+              <svg className="w-5 h-5 fill-current" viewBox="0 0 24 24">
+                <path d="M22 12.06C22 6.5 17.52 2 12 2S2 6.5 2 12.06c0 5.02 3.66 9.18 8.44 9.94v-7.03H7.9v-2.91h2.54V9.84c0-2.52 1.49-3.91 3.78-3.91 1.09 0 2.24.2 2.24.2v2.47h-1.26c-1.24 0-1.63.78-1.63 1.57v1.89h2.78l-.44 2.91h-2.34V22c4.78-.76 8.43-4.92 8.43-9.94Z" />
+              </svg>
+            </div>
+            <div>
+              <p className="text-xs font-medium text-[#15803D] tracking-wide mb-1">
+                Real Field Photos &amp; Job Updates
+              </p>
+              <h3 className="font-display text-xl font-bold tracking-tight text-[#0F172A]">
+                See photos of our actual completed jobs on Facebook.
+              </h3>
+              <p className="text-sm text-slate-600 mt-1 max-w-2xl leading-relaxed">
+                Follow Green Planet Home Insulation LLC for before-and-after attic blow-ins, vacuum
+                removals, radiant barrier knee walls, crawl space encapsulations, and cleanouts from
+                local homes.
+              </p>
+            </div>
+          </div>
+
+          <a
+            href={facebookUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-2 px-5 py-3 min-h-[44px] text-sm font-semibold text-white bg-[#1877F2] rounded-lg hover:bg-[#166FE5] transition-colors whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[#1877F2]"
+          >
+            <span>View Actual Jobs on Facebook</span>
+            <ExternalLink className="w-4 h-4" />
+          </a>
         </div>
       </div>
 

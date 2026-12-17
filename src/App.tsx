@@ -14,12 +14,13 @@ import { OwnerPortalModal } from './components/OwnerPortalModal';
 import { QuoteSection } from './components/QuoteSection';
 import { RebatesAndAboutSection } from './components/RebatesAndAboutSection';
 import { ServicesSection } from './components/ServicesSection';
-import { ServiceId } from './data/catalog';
+import { COMPANY_INFO, ServiceId } from './data/catalog';
 import { auth, isAuthorizedAdminEmail } from './lib/firebase';
 
 export default function App() {
   const [selectedServices, setSelectedServices] = useState<ServiceId[]>(['attic-insulation']);
   const [prefillNote, setPrefillNote] = useState<string>('');
+  const [facebookUrl, setFacebookUrl] = useState<string>(COMPANY_INFO.facebookUrl);
   const [ownerPortalOpen, setOwnerPortalOpen] = useState(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -38,6 +39,23 @@ export default function App() {
       setAuthReady(true);
     });
     return unsubscribe;
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/site-settings')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { facebookUrl?: string } | null) => {
+        if (active && data?.facebookUrl) {
+          setFacebookUrl(data.facebookUrl);
+        }
+      })
+      .catch(() => {
+        // Keep default fallback from catalog
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const scrollToSection = (id: string) => {
@@ -86,9 +104,15 @@ export default function App() {
             onSelectMaterialForQuote={handleSelectMaterialForQuote}
           />
 
-          <GallerySection onRequestSimilarQuote={handleRequestSimilarQuote} />
+          <GallerySection
+            facebookUrl={facebookUrl}
+            onRequestSimilarQuote={handleRequestSimilarQuote}
+          />
 
-          <RebatesAndAboutSection onRequestQuote={() => scrollToSection('#quote')} />
+          <RebatesAndAboutSection
+            facebookUrl={facebookUrl}
+            onRequestQuote={() => scrollToSection('#quote')}
+          />
 
           <QuoteSection
             selectedServices={selectedServices}
@@ -100,6 +124,7 @@ export default function App() {
         </main>
 
         <Footer
+          facebookUrl={facebookUrl}
           onOpenOwnerPortal={() => setOwnerPortalOpen(true)}
           isTeamSignedIn={isTeamSignedIn}
         />
@@ -108,6 +133,8 @@ export default function App() {
           open={ownerPortalOpen}
           onClose={() => setOwnerPortalOpen(false)}
           currentUser={currentUser}
+          facebookUrl={facebookUrl}
+          onFacebookUrlChange={setFacebookUrl}
         />
       </div>
     </ErrorBoundary>

@@ -11,7 +11,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import { signInWithPopup, signOut, User } from 'firebase/auth';
-import { Loader2, LogOut, Mail, Plus, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+import { ExternalLink, Loader2, LogOut, Mail, Plus, Send, ShieldCheck, Trash2, X } from 'lucide-react';
 import {
   BUDGET_OPTIONS,
   DUKE_ENERGY_OPTIONS,
@@ -36,6 +36,8 @@ interface OwnerPortalModalProps {
   open: boolean;
   onClose: () => void;
   currentUser: User | null;
+  facebookUrl: string;
+  onFacebookUrlChange: (nextUrl: string) => void;
 }
 
 interface QuoteRecord {
@@ -95,6 +97,8 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
   open,
   onClose,
   currentUser,
+  facebookUrl,
+  onFacebookUrlChange,
 }) => {
   const [quotes, setQuotes] = useState<QuoteRecord[]>([]);
   const [loading, setLoading] = useState(false);
@@ -117,6 +121,18 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Facebook Page URL management
+  const [draftFacebookUrl, setDraftFacebookUrl] = useState(facebookUrl);
+  const [savingFacebook, setSavingFacebook] = useState(false);
+  const [facebookFeedback, setFacebookFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setDraftFacebookUrl(facebookUrl);
+  }, [facebookUrl]);
 
   const isTeamAccess =
     Boolean(currentUser?.emailVerified) && isAuthorizedAdminEmail(currentUser?.email);
@@ -332,6 +348,45 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
     }
   };
 
+  const handleSaveFacebookUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !isPrimaryOwner) return;
+    setSavingFacebook(true);
+    setFacebookFeedback(null);
+    try {
+      const token = await currentUser.getIdToken();
+      const res = await fetch('/api/site-settings', {
+        method: 'PUT',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ facebookUrl: draftFacebookUrl.trim() }),
+      });
+      const data = (await res.json()) as { facebookUrl?: string; error?: string };
+      if (!res.ok || !data.facebookUrl) {
+        setFacebookFeedback({
+          type: 'error',
+          text: data.error || 'Enter a valid Facebook page URL (facebook.com).',
+        });
+        return;
+      }
+      onFacebookUrlChange(data.facebookUrl);
+      setDraftFacebookUrl(data.facebookUrl);
+      setFacebookFeedback({
+        type: 'success',
+        text: 'Facebook link updated across the website.',
+      });
+    } catch {
+      setFacebookFeedback({
+        type: 'error',
+        text: 'Network error updating Facebook link.',
+      });
+    } finally {
+      setSavingFacebook(false);
+    }
+  };
+
   const handleUpdateQuote = async (
     quoteId: string,
     nextStatus: QuoteStatus,
@@ -392,7 +447,7 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
             <ShieldCheck className="w-5 h-5 text-[#15803D]" />
             <div>
               <h2 id="owner-portal-title" className="font-display text-lg font-bold text-[#0F172A]">
-                Green Planet Insulation — Quote Console
+                Green Planet Home Insulation LLC — Quote Console
               </h2>
               {isTeamAccess && currentUser?.email && (
                 <p className="text-xs text-slate-500">
@@ -455,7 +510,8 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
               </h3>
               <p className="text-sm text-slate-600 leading-relaxed mb-6">
                 Signed in as <span className="font-medium">{currentUser.email}</span>. Customer
-                contact records are restricted to authorized Green Planet Insulation accounts.
+                contact records are restricted to authorized Green Planet Home Insulation LLC
+                accounts.
               </p>
               <button
                 type="button"
@@ -549,6 +605,65 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
                     }`}
                   >
                     {recipientFeedback.text}
+                  </p>
+                )}
+              </div>
+
+              {/* Facebook Page Link for Actual Job Photos */}
+              <div className="p-5 rounded-xl border border-slate-200 bg-[#F8FAFC] space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="font-display text-sm font-bold text-[#0F172A]">
+                      Facebook Page Link (Actual Jobs Showcase)
+                    </h3>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      Paste your exact Facebook page or Photos tab URL so visitors can browse your
+                      real completed jobs.
+                    </p>
+                  </div>
+                  <a
+                    href={facebookUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1877F2] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    <span>Test Current Link</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                </div>
+
+                {isPrimaryOwner ? (
+                  <form onSubmit={handleSaveFacebookUrl} className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="url"
+                      value={draftFacebookUrl}
+                      onChange={(e) => setDraftFacebookUrl(e.target.value)}
+                      placeholder="https://www.facebook.com/YourPageName"
+                      className="flex-1 h-10 px-3.5 text-xs bg-white border border-slate-300 rounded-lg text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:border-[#15803D]"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingFacebook}
+                      className="h-10 px-4 text-xs font-semibold text-white bg-[#1877F2] rounded-lg hover:bg-[#166FE5] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {savingFacebook ? 'Saving...' : 'Save Facebook Link'}
+                    </button>
+                  </form>
+                ) : (
+                  <p className="text-xs font-mono text-slate-700 break-all bg-white border border-slate-200 rounded-lg px-3 py-2">
+                    {facebookUrl}
+                  </p>
+                )}
+
+                {facebookFeedback && (
+                  <p
+                    className={`text-xs px-3 py-2 rounded-lg border ${
+                      facebookFeedback.type === 'success'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}
+                  >
+                    {facebookFeedback.text}
                   </p>
                 )}
               </div>

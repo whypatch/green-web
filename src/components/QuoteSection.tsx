@@ -454,8 +454,8 @@ export const QuoteSection: React.FC<QuoteSectionProps> = ({
                   Thank you, {receipt.customerName}.
                 </h3>
                 <p className="text-sm text-slate-600 leading-relaxed mb-6">
-                  Green Planet Insulation, LLC has received your request. Our team will reach out to{' '}
-                  <span className="font-medium text-slate-900">{receipt.customerEmail}</span> to
+                  Green Planet Home Insulation LLC has received your request. Our team will reach out
+                  to <span className="font-medium text-slate-900">{receipt.customerEmail}</span> to
                   confirm your inspection window and review any applicable Duke Energy rebates or
                   tax credits.
                   {receipt.emailNotifiedCount !== null && receipt.emailNotifiedCount > 0 && (

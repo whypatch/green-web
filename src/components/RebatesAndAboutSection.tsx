@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowRight, Phone } from 'lucide-react';
+import { ArrowRight, ExternalLink, Phone } from 'lucide-react';
 import {
   AFFILIATES,
   COMPANY_INFO,
@@ -8,10 +8,12 @@ import {
 } from '../data/catalog';
 
 interface RebatesAndAboutSectionProps {
+  facebookUrl: string;
   onRequestQuote: () => void;
 }
 
 export const RebatesAndAboutSection: React.FC<RebatesAndAboutSectionProps> = ({
+  facebookUrl,
   onRequestQuote,
 }) => {
   return (
@@ -88,6 +90,15 @@ export const RebatesAndAboutSection: React.FC<RebatesAndAboutSectionProps> = ({
                 >
                   <Phone className="w-3.5 h-3.5" />
                   <span>{COMPANY_INFO.officePhone}</span>
+                </a>
+                <a
+                  href={facebookUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#1877F2] hover:underline"
+                >
+                  <span>Facebook Job Photos</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
                 </a>
                 <span className="text-xs font-mono text-slate-500 tabular-nums">
                   {COMPANY_INFO.email}

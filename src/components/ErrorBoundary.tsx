@@ -31,7 +31,7 @@ export class ErrorBoundary extends React.Component<
         <div className="min-h-screen bg-[#F8F9FA] text-[#0F172A] flex items-center justify-center p-6">
           <div className="max-w-lg w-full bg-white border border-slate-200 rounded-2xl p-8">
             <p className="text-xs font-medium text-slate-500 uppercase tracking-wider mb-2">
-              Kestrel Home
+              Green Planet Home Insulation LLC
             </p>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900 mb-3">
               Unable to complete that request

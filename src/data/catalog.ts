@@ -44,12 +44,13 @@ export type BudgetRange = 'custom-sq-ft' | 'under-2.5k' | '2.5k-6k' | '6k-15k' |
 export type QuoteStatus = 'new' | 'reviewing' | 'scheduled' | 'quoted' | 'archived';
 
 export const COMPANY_INFO = {
-  legalName: 'Green Planet Insulation, LLC',
-  dbaName: 'Green Planet Home Solutions',
+  legalName: 'Green Planet Home Insulation LLC',
+  dbaName: 'Green Planet Home Insulation LLC',
   established: '2009',
   founder: 'Christopher Boles',
   officePhone: '336-893-8607',
   email: 'gphsllc@gmail.com',
+  facebookUrl: 'https://www.facebook.com/search/pages/?q=Green%20Planet%20Insulation%20LLC',
   doeQuote: 'Adding insulation to your attic is the #1 way to save on utilities.',
 };
 
