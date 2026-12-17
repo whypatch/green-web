@@ -64,7 +64,7 @@ export const Footer: React.FC<FooterProps> = ({
               Contact &amp; Office
             </p>
             <p className="font-mono text-xs text-slate-300 tabular-nums">
-              Office (Katy Katz):{' '}
+              Office (Katie Katz):{' '}
               <a href={`tel:${COMPANY_INFO.officePhone}`} className="hover:text-white underline">
                 {COMPANY_INFO.officePhone}
               </a>

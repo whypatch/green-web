@@ -15,12 +15,13 @@ import { QuoteSection } from './components/QuoteSection';
 import { RebatesAndAboutSection } from './components/RebatesAndAboutSection';
 import { ServicesSection } from './components/ServicesSection';
 import { COMPANY_INFO, ServiceId } from './data/catalog';
-import { auth, isAuthorizedAdminEmail } from './lib/firebase';
+import { auth } from './lib/firebase';
 
 export default function App() {
   const [selectedServices, setSelectedServices] = useState<ServiceId[]>(['attic-insulation']);
   const [prefillNote, setPrefillNote] = useState<string>('');
   const [facebookUrl, setFacebookUrl] = useState<string>(COMPANY_INFO.facebookUrl);
+  const [ownerToken, setOwnerToken] = useState<string | null>(null);
   const [ownerPortalOpen, setOwnerPortalOpen] = useState(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -30,8 +31,7 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
 
-  const isTeamSignedIn =
-    Boolean(currentUser?.emailVerified) && isAuthorizedAdminEmail(currentUser?.email);
+  const isOwnerSignedIn = Boolean(ownerToken);
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (user) => {
@@ -126,13 +126,15 @@ export default function App() {
         <Footer
           facebookUrl={facebookUrl}
           onOpenOwnerPortal={() => setOwnerPortalOpen(true)}
-          isTeamSignedIn={isTeamSignedIn}
+          isTeamSignedIn={isOwnerSignedIn}
         />
 
         <OwnerPortalModal
           open={ownerPortalOpen}
           onClose={() => setOwnerPortalOpen(false)}
-          currentUser={currentUser}
+          ownerToken={ownerToken}
+          onOwnerLogin={(token) => setOwnerToken(token)}
+          onOwnerLogout={() => setOwnerToken(null)}
           facebookUrl={facebookUrl}
           onFacebookUrlChange={setFacebookUrl}
         />

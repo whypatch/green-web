@@ -263,7 +263,28 @@ export const QuoteSection: React.FC<QuoteSectionProps> = ({
     setSubmitting(true);
     const path = `quotes/${quoteId}`;
     try {
-      await setDoc(doc(db, 'quotes', quoteId), {
+      const apiPromise = fetch('/api/quotes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: quoteId,
+          referenceCode,
+          customerName: cleanName,
+          customerEmail: cleanEmail,
+          customerPhone: cleanPhone,
+          postalCode: cleanPostal,
+          propertyType,
+          services: boundedServices,
+          dukeEnergyCustomer,
+          timeline,
+          budgetRange,
+          estimatedSqFt: cleanSqFt,
+          estimatedAtticInches: cleanAtticInches,
+          projectNotes: cleanNotes,
+        }),
+      });
+
+      const firestorePromise = setDoc(doc(db, 'quotes', quoteId), {
         referenceCode,
         customerName: cleanName,
         customerEmail: cleanEmail,
@@ -284,37 +305,30 @@ export const QuoteSection: React.FC<QuoteSectionProps> = ({
         updatedAt: serverTimestamp(),
       });
 
+      const [apiOutcome, firestoreOutcome] = await Promise.allSettled([
+        apiPromise,
+        firestorePromise,
+      ]);
+
+      let savedToServer = false;
       let emailNotifiedCount: number | null = null;
-      try {
-        const notifyRes = await fetch('/api/quotes/notify', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            referenceCode,
-            customerName: cleanName,
-            customerEmail: cleanEmail,
-            customerPhone: cleanPhone,
-            postalCode: cleanPostal,
-            propertyType,
-            services: boundedServices,
-            dukeEnergyCustomer,
-            timeline,
-            estimatedSqFt: cleanSqFt,
-            estimatedAtticInches: cleanAtticInches,
-            projectNotes: cleanNotes,
-          }),
-        });
-        if (notifyRes.ok) {
-          const notifyData = (await notifyRes.json()) as {
+      if (apiOutcome.status === 'fulfilled' && apiOutcome.value.ok) {
+        savedToServer = true;
+        try {
+          const notifyData = (await apiOutcome.value.json()) as {
             delivered?: boolean;
             recipientsCount?: number;
           };
           if (notifyData.delivered && typeof notifyData.recipientsCount === 'number') {
             emailNotifiedCount = notifyData.recipientsCount;
           }
+        } catch {
+          // Ignore JSON parse errors on notification summary
         }
-      } catch {
-        // Non-blocking notification failure; quote is safely saved in Firestore
+      }
+
+      if (!savedToServer && firestoreOutcome.status === 'rejected') {
+        handleFirestoreError(firestoreOutcome.reason, OperationType.CREATE, path);
       }
 
       setReceipt({
@@ -911,7 +925,7 @@ export const QuoteSection: React.FC<QuoteSectionProps> = ({
 
               <div className="border-t border-slate-700/80 pt-5 space-y-3">
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-300">Office (Katy Katz)</span>
+                  <span className="text-slate-300">Office (Katie Katz)</span>
                   <a
                     href={`tel:${COMPANY_INFO.officePhone}`}
                     className="font-mono font-medium text-white hover:underline tabular-nums"

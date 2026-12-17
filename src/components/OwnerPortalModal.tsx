@@ -1,17 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
-  collection,
-  deleteDoc,
-  doc,
-  getDocs,
-  limit,
-  orderBy,
-  query,
-  serverTimestamp,
-  updateDoc,
-} from 'firebase/firestore';
-import { signInWithPopup, signOut, User } from 'firebase/auth';
-import { ExternalLink, Loader2, LogOut, Mail, Plus, Send, ShieldCheck, Trash2, X } from 'lucide-react';
+  ExternalLink,
+  Eye,
+  EyeOff,
+  KeyRound,
+  Loader2,
+  Lock,
+  LogOut,
+  Mail,
+  Plus,
+  Send,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
 import {
   BUDGET_OPTIONS,
   DUKE_ENERGY_OPTIONS,
@@ -21,21 +23,14 @@ import {
   SERVICES,
   TIMELINE_OPTIONS,
 } from '../data/catalog';
-import {
-  auth,
-  db,
-  googleProvider,
-  handleFirestoreError,
-  isAuthorizedAdminEmail,
-  isOwnerEmail,
-  OperationType,
-  QUOTE_LIMITS,
-} from '../lib/firebase';
+import { QUOTE_LIMITS } from '../lib/firebase';
 
 interface OwnerPortalModalProps {
   open: boolean;
   onClose: () => void;
-  currentUser: User | null;
+  ownerToken: string | null;
+  onOwnerLogin: (token: string) => void;
+  onOwnerLogout: () => void;
   facebookUrl: string;
   onFacebookUrlChange: (nextUrl: string) => void;
 }
@@ -57,10 +52,12 @@ interface QuoteRecord {
   projectNotes: string;
   status: QuoteStatus;
   adminNotes: string;
+  createdAt: string;
   createdAtText: string;
 }
 
 type EmailProviderStatus = 'resend' | 'smtp' | 'unconfigured';
+type AuthMode = 'env' | 'claimed' | 'setup_required';
 
 const STATUS_FILTERS: { id: 'all' | QuoteStatus; label: string }[] = [
   { id: 'all', label: 'All' },
@@ -96,14 +93,34 @@ function buildForwardMailto(q: QuoteRecord, recipients: string[]): string {
 export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
   open,
   onClose,
-  currentUser,
+  ownerToken,
+  onOwnerLogin,
+  onOwnerLogout,
   facebookUrl,
   onFacebookUrlChange,
 }) => {
-  const [quotes, setQuotes] = useState<QuoteRecord[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'all' | QuoteStatus>('all');
+  const [authMode, setAuthMode] = useState<AuthMode>('claimed');
+  const [checkingAuthStatus, setCheckingAuthStatus] = useState(false);
+  const [passwordInput, setPasswordInput] = useState('');
+  const [confirmPasswordInput, setConfirmPasswordInput] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [submittingAuth, setSubmittingAuth] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // Change password state (only shown when using claimed mode)
+  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [currentPw, setCurrentPw] = useState('');
+  const [newPw, setNewPw] = useState('');
+  const [changingPw, setChangingPw] = useState(false);
+  const [pwFeedback, setPwFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(
+    null,
+  );
+
+  // Quotes state
+  const [quotes, setQuotes] = useState<QuoteRecord[]>([]);
+  const [loadingQuotes, setLoadingQuotes] = useState(false);
+  const [quotesError, setQuotesError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | QuoteStatus>('all');
   const [savingId, setSavingId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [draftNotes, setDraftNotes] = useState<Record<string, string>>({});
@@ -134,18 +151,32 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
     setDraftFacebookUrl(facebookUrl);
   }, [facebookUrl]);
 
-  const isTeamAccess =
-    Boolean(currentUser?.emailVerified) && isAuthorizedAdminEmail(currentUser?.email);
-  const isPrimaryOwner =
-    Boolean(currentUser?.emailVerified) && isOwnerEmail(currentUser?.email);
-
-  const fetchNotificationSettings = async () => {
-    if (!currentUser || !isTeamAccess) return;
+  const checkAuthStatus = async () => {
+    setCheckingAuthStatus(true);
     try {
-      const token = await currentUser.getIdToken();
+      const res = await fetch('/api/owner/auth-status');
+      if (res.ok) {
+        const data = (await res.json()) as { mode?: AuthMode };
+        if (data.mode) {
+          setAuthMode(data.mode);
+        }
+      }
+    } catch {
+      // Keep default mode
+    } finally {
+      setCheckingAuthStatus(false);
+    }
+  };
+
+  const fetchNotificationSettings = async (token: string) => {
+    try {
       const res = await fetch('/api/notification-settings', {
         headers: { Authorization: `Bearer ${token}` },
       });
+      if (res.status === 401) {
+        onOwnerLogout();
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as {
         recipients?: string[];
@@ -158,47 +189,40 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
         setEmailProvider(data.emailProvider);
       }
     } catch {
-      // Ignore network errors while viewing quotes
+      // Ignore transient network errors
     }
   };
 
-  const fetchQuotes = async () => {
-    if (!isTeamAccess) return;
-    setLoading(true);
-    const path = 'quotes';
+  const fetchQuotes = async (token: string) => {
+    setLoadingQuotes(true);
+    setQuotesError(null);
     try {
-      const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(50));
-      const snap = await getDocs(q);
-      const list: QuoteRecord[] = snap.docs.map((docSnap) => {
-        const d = docSnap.data();
-        const ts = d.createdAt?.toDate ? d.createdAt.toDate() : null;
+      const res = await fetch('/api/owner/quotes', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        onOwnerLogout();
+        setAuthError('Session expired. Please enter your owner password again.');
+        return;
+      }
+      if (!res.ok) {
+        setQuotesError('Unable to load quote requests right now.');
+        return;
+      }
+      const data = (await res.json()) as { quotes?: Array<Omit<QuoteRecord, 'createdAtText'>> };
+      const list: QuoteRecord[] = (data.quotes || []).map((d) => {
+        const dt = d.createdAt ? new Date(d.createdAt) : null;
         return {
-          id: docSnap.id,
-          referenceCode: String(d.referenceCode ?? ''),
-          customerName: String(d.customerName ?? ''),
-          customerEmail: String(d.customerEmail ?? ''),
-          customerPhone: String(d.customerPhone ?? ''),
-          postalCode: String(d.postalCode ?? ''),
-          propertyType: String(d.propertyType ?? ''),
-          dukeEnergyCustomer: String(d.dukeEnergyCustomer ?? 'unsure'),
-          services: Array.isArray(d.services) ? d.services.map(String) : [],
-          timeline: String(d.timeline ?? ''),
-          budgetRange: String(d.budgetRange ?? ''),
-          estimatedSqFt: Number(d.estimatedSqFt ?? 0),
-          estimatedAtticInches:
-            d.estimatedAtticInches !== undefined && d.estimatedAtticInches !== null
-              ? Number(d.estimatedAtticInches)
-              : null,
-          projectNotes: String(d.projectNotes ?? ''),
+          ...d,
           status: (d.status as QuoteStatus) || 'new',
-          adminNotes: String(d.adminNotes ?? ''),
-          createdAtText: ts
-            ? ts.toLocaleDateString('en-US', {
-                month: 'short',
-                day: 'numeric',
-                year: 'numeric',
-              })
-            : 'Recent',
+          createdAtText:
+            dt && !Number.isNaN(dt.getTime())
+              ? dt.toLocaleDateString('en-US', {
+                  month: 'short',
+                  day: 'numeric',
+                  year: 'numeric',
+                })
+              : 'Recent',
         };
       });
       setQuotes(list);
@@ -207,45 +231,138 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
         notesMap[item.id] = item.adminNotes;
       });
       setDraftNotes(notesMap);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, path);
+    } catch {
+      setQuotesError('Network error loading quote requests.');
     } finally {
-      setLoading(false);
+      setLoadingQuotes(false);
     }
   };
 
   useEffect(() => {
-    if (open && isTeamAccess) {
-      fetchQuotes();
-      fetchNotificationSettings();
+    if (!open) return;
+    checkAuthStatus();
+    if (ownerToken) {
+      fetchQuotes(ownerToken);
+      fetchNotificationSettings(ownerToken);
     }
-  }, [open, isTeamAccess]);
+  }, [open, ownerToken]);
 
   if (!open) return null;
 
-  const handleSignIn = async () => {
+  const handleCreateFirstPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
     setAuthError(null);
+    if (passwordInput.length < 8) {
+      setAuthError('Please choose a password with at least 8 characters.');
+      return;
+    }
+    if (passwordInput !== confirmPasswordInput) {
+      setAuthError('Passwords do not match.');
+      return;
+    }
+    setSubmittingAuth(true);
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (error) {
-      setAuthError(error instanceof Error ? error.message : 'Unable to sign in with Google.');
+      const res = await fetch('/api/owner/setup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = (await res.json()) as { token?: string; mode?: AuthMode; error?: string };
+      if (!res.ok || !data.token) {
+        setAuthError(data.error || 'Unable to set owner password.');
+        await checkAuthStatus();
+        return;
+      }
+      setPasswordInput('');
+      setConfirmPasswordInput('');
+      if (data.mode) setAuthMode(data.mode);
+      onOwnerLogin(data.token);
+    } catch {
+      setAuthError('Network error creating owner password.');
+    } finally {
+      setSubmittingAuth(false);
+    }
+  };
+
+  const handlePasswordLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    if (!passwordInput) {
+      setAuthError('Enter your owner password.');
+      return;
+    }
+    setSubmittingAuth(true);
+    try {
+      const res = await fetch('/api/owner/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: passwordInput }),
+      });
+      const data = (await res.json()) as { token?: string; mode?: AuthMode; error?: string };
+      if (!res.ok || !data.token) {
+        setAuthError(data.error || 'Incorrect owner password.');
+        return;
+      }
+      setPasswordInput('');
+      if (data.mode) setAuthMode(data.mode);
+      onOwnerLogin(data.token);
+    } catch {
+      setAuthError('Network error signing in.');
+    } finally {
+      setSubmittingAuth(false);
+    }
+  };
+
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ownerToken) return;
+    setPwFeedback(null);
+    if (newPw.length < 8) {
+      setPwFeedback({ type: 'error', text: 'New password must be at least 8 characters.' });
+      return;
+    }
+    setChangingPw(true);
+    try {
+      const res = await fetch('/api/owner/change-password', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({ currentPassword: currentPw, newPassword: newPw }),
+      });
+      const data = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok) {
+        setPwFeedback({ type: 'error', text: data.error || 'Unable to update password.' });
+        return;
+      }
+      setCurrentPw('');
+      setNewPw('');
+      setPwFeedback({ type: 'success', text: 'Owner password updated.' });
+    } catch {
+      setPwFeedback({ type: 'error', text: 'Network error updating password.' });
+    } finally {
+      setChangingPw(false);
     }
   };
 
   const persistRecipients = async (nextRecipients: string[]) => {
-    if (!currentUser || !isPrimaryOwner) return;
+    if (!ownerToken) return;
     setSavingRecipients(true);
     setRecipientFeedback(null);
     try {
-      const token = await currentUser.getIdToken();
       const res = await fetch('/api/notification-settings', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${ownerToken}`,
         },
         body: JSON.stringify({ recipients: nextRecipients }),
       });
+      if (res.status === 401) {
+        onOwnerLogout();
+        return;
+      }
       const data = (await res.json()) as {
         recipients?: string[];
         emailProvider?: EmailProviderStatus;
@@ -311,15 +428,18 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
   };
 
   const handleSendTestEmail = async () => {
-    if (!currentUser || !isPrimaryOwner) return;
+    if (!ownerToken) return;
     setTestingEmail(true);
     setRecipientFeedback(null);
     try {
-      const token = await currentUser.getIdToken();
       const res = await fetch('/api/notification-settings/test', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { Authorization: `Bearer ${ownerToken}` },
       });
+      if (res.status === 401) {
+        onOwnerLogout();
+        return;
+      }
       const data = (await res.json()) as {
         delivered?: boolean;
         recipientsCount?: number;
@@ -350,19 +470,22 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
 
   const handleSaveFacebookUrl = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentUser || !isPrimaryOwner) return;
+    if (!ownerToken) return;
     setSavingFacebook(true);
     setFacebookFeedback(null);
     try {
-      const token = await currentUser.getIdToken();
       const res = await fetch('/api/site-settings', {
         method: 'PUT',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${ownerToken}`,
         },
         body: JSON.stringify({ facebookUrl: draftFacebookUrl.trim() }),
       });
+      if (res.status === 401) {
+        onOwnerLogout();
+        return;
+      }
       const data = (await res.json()) as { facebookUrl?: string; error?: string };
       if (!res.ok || !data.facebookUrl) {
         setFacebookFeedback({
@@ -392,36 +515,50 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
     nextStatus: QuoteStatus,
     nextNotes: string,
   ) => {
+    if (!ownerToken) return;
     setSavingId(quoteId);
-    const path = `quotes/${quoteId}`;
     const safeNotes = nextNotes.trim().slice(0, QUOTE_LIMITS.adminNotes.max);
     try {
-      await updateDoc(doc(db, 'quotes', quoteId), {
-        status: nextStatus,
-        adminNotes: safeNotes,
-        updatedAt: serverTimestamp(),
+      const res = await fetch(`/api/owner/quotes/${encodeURIComponent(quoteId)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${ownerToken}`,
+        },
+        body: JSON.stringify({ status: nextStatus, adminNotes: safeNotes }),
       });
-      setQuotes((prev) =>
-        prev.map((q) =>
-          q.id === quoteId ? { ...q, status: nextStatus, adminNotes: safeNotes } : q,
-        ),
-      );
-    } catch (error) {
-      handleFirestoreError(error, OperationType.UPDATE, path);
+      if (res.status === 401) {
+        onOwnerLogout();
+        return;
+      }
+      if (res.ok) {
+        setQuotes((prev) =>
+          prev.map((q) =>
+            q.id === quoteId ? { ...q, status: nextStatus, adminNotes: safeNotes } : q,
+          ),
+        );
+      }
     } finally {
       setSavingId(null);
     }
   };
 
   const handleDeleteQuote = async (quoteId: string) => {
+    if (!ownerToken) return;
     setSavingId(quoteId);
-    const path = `quotes/${quoteId}`;
     try {
-      await deleteDoc(doc(db, 'quotes', quoteId));
-      setQuotes((prev) => prev.filter((q) => q.id !== quoteId));
-      setConfirmDeleteId(null);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.DELETE, path);
+      const res = await fetch(`/api/owner/quotes/${encodeURIComponent(quoteId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${ownerToken}` },
+      });
+      if (res.status === 401) {
+        onOwnerLogout();
+        return;
+      }
+      if (res.ok) {
+        setQuotes((prev) => prev.filter((q) => q.id !== quoteId));
+        setConfirmDeleteId(null);
+      }
     } finally {
       setSavingId(null);
     }
@@ -449,19 +586,30 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
               <h2 id="owner-portal-title" className="font-display text-lg font-bold text-[#0F172A]">
                 Green Planet Home Insulation LLC — Quote Console
               </h2>
-              {isTeamAccess && currentUser?.email && (
-                <p className="text-xs text-slate-500">
-                  {isPrimaryOwner ? 'Owner' : 'Authorized Team Access'} · {currentUser.email}
-                </p>
+              {ownerToken && (
+                <p className="text-xs text-slate-500">Owner Console Signed In</p>
               )}
             </div>
           </div>
 
           <div className="flex items-center gap-3">
-            {currentUser && (
+            {ownerToken && authMode === 'claimed' && (
               <button
                 type="button"
-                onClick={() => signOut(auth)}
+                onClick={() => {
+                  setShowChangePassword((prev) => !prev);
+                  setPwFeedback(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg bg-white cursor-pointer"
+              >
+                <KeyRound className="w-3.5 h-3.5" />
+                <span>Password</span>
+              </button>
+            )}
+            {ownerToken && (
+              <button
+                type="button"
+                onClick={onOwnerLogout}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg bg-white cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
@@ -480,49 +628,225 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
         </div>
 
         <div className="p-6 overflow-y-auto flex-1">
-          {!currentUser ? (
-            <div className="max-w-md mx-auto py-10 text-center">
-              <h3 className="font-display text-xl font-bold text-[#0F172A] mb-2">
-                Sign in to view customer quote requests
-              </h3>
-              <p className="text-sm text-slate-600 mb-6 leading-relaxed">
-                Sign in with your Google account (<strong>Patricklc2006@gmail.com</strong> or{' '}
-                <strong>gphsllc@gmail.com</strong>) to view incoming quotes, update statuses, and
-                manage notification emails.
-              </p>
-              {authError && (
-                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3 mb-4">
-                  {authError}
-                </p>
-              )}
-              <button
-                type="button"
-                onClick={handleSignIn}
-                className="px-6 py-3 min-h-[44px] text-sm font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534] transition-colors cursor-pointer"
+          {!ownerToken ? (
+            checkingAuthStatus ? (
+              <div className="py-12 flex items-center justify-center text-slate-500 gap-2 text-sm">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>Checking login status...</span>
+              </div>
+            ) : authMode === 'setup_required' ? (
+              <form
+                onSubmit={handleCreateFirstPassword}
+                className="max-w-md mx-auto py-8 space-y-5"
               >
-                Continue with Google
-              </button>
-            </div>
-          ) : !isTeamAccess ? (
-            <div className="max-w-md mx-auto py-10 text-center">
-              <h3 className="font-display text-xl font-bold text-[#0F172A] mb-2">
-                Team authorization required
-              </h3>
-              <p className="text-sm text-slate-600 leading-relaxed mb-6">
-                Signed in as <span className="font-medium">{currentUser.email}</span>. Customer
-                contact records are restricted to authorized Green Planet Home Insulation LLC
-                accounts.
-              </p>
-              <button
-                type="button"
-                onClick={() => signOut(auth)}
-                className="px-5 py-2.5 text-sm font-medium text-slate-800 border border-slate-300 rounded-lg hover:bg-slate-50 cursor-pointer"
-              >
-                Switch Account
-              </button>
-            </div>
+                <div className="text-center">
+                  <div className="w-11 h-11 rounded-xl bg-[#15803D]/10 text-[#15803D] flex items-center justify-center mx-auto mb-3">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <h3 className="font-display text-xl font-bold text-[#0F172A] mb-1.5">
+                    Set Your Owner Password
+                  </h3>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Create a password (at least 8 characters) to lock and access your quote
+                    console, email notifications, and Facebook link.
+                  </p>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label
+                      htmlFor="owner-setup-pw"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      New Owner Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="owner-setup-pw"
+                        type={showPassword ? 'text' : 'password'}
+                        required
+                        minLength={8}
+                        maxLength={128}
+                        value={passwordInput}
+                        onChange={(e) => setPasswordInput(e.target.value)}
+                        placeholder="Enter at least 8 characters"
+                        className="w-full h-11 px-3.5 pr-11 text-sm bg-white border border-slate-300 rounded-lg text-[#0F172A] focus:outline-none focus:border-[#15803D]"
+                      />
+                      <button
+                        type="button"
+                        aria-label={showPassword ? 'Hide password' : 'Show password'}
+                        onClick={() => setShowPassword((prev) => !prev)}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                      >
+                        {showPassword ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="owner-setup-confirm"
+                      className="block text-xs font-semibold text-slate-700 mb-1.5"
+                    >
+                      Confirm Owner Password
+                    </label>
+                    <input
+                      id="owner-setup-confirm"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      maxLength={128}
+                      value={confirmPasswordInput}
+                      onChange={(e) => setConfirmPasswordInput(e.target.value)}
+                      placeholder="Re-enter your password"
+                      className="w-full h-11 px-3.5 text-sm bg-white border border-slate-300 rounded-lg text-[#0F172A] focus:outline-none focus:border-[#15803D]"
+                    />
+                  </div>
+                </div>
+
+                {authError && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+                    {authError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submittingAuth}
+                  className="w-full py-3 min-h-[44px] text-sm font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {submittingAuth ? 'Saving Password...' : 'Save Password & Open Console'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handlePasswordLogin} className="max-w-md mx-auto py-8 space-y-5">
+                <div className="text-center">
+                  <div className="w-11 h-11 rounded-xl bg-[#15803D]/10 text-[#15803D] flex items-center justify-center mx-auto mb-3">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <h3 className="font-display text-xl font-bold text-[#0F172A] mb-1.5">
+                    Owner Login
+                  </h3>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Enter your owner password to view incoming quote requests and manage email
+                    alerts.
+                  </p>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="owner-login-pw"
+                    className="block text-xs font-semibold text-slate-700 mb-1.5"
+                  >
+                    Owner Password
+                  </label>
+                  <div className="relative">
+                    <input
+                      id="owner-login-pw"
+                      type={showPassword ? 'text' : 'password'}
+                      required
+                      maxLength={128}
+                      value={passwordInput}
+                      onChange={(e) => setPasswordInput(e.target.value)}
+                      placeholder="Enter your password"
+                      autoFocus
+                      className="w-full h-11 px-3.5 pr-11 text-sm bg-white border border-slate-300 rounded-lg text-[#0F172A] focus:outline-none focus:border-[#15803D]"
+                    />
+                    <button
+                      type="button"
+                      aria-label={showPassword ? 'Hide password' : 'Show password'}
+                      onClick={() => setShowPassword((prev) => !prev)}
+                      className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      {showPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {authError && (
+                  <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+                    {authError}
+                  </p>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submittingAuth}
+                  className="w-full py-3 min-h-[44px] text-sm font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {submittingAuth ? 'Signing In...' : 'Sign In'}
+                </button>
+              </form>
+            )
           ) : (
             <div className="space-y-6">
+              {showChangePassword && authMode === 'claimed' && (
+                <form
+                  onSubmit={handleChangePassword}
+                  className="p-5 rounded-xl border border-slate-200 bg-white space-y-3"
+                >
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display text-sm font-bold text-[#0F172A]">
+                      Update Owner Password
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setShowChangePassword(false)}
+                      className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <input
+                      type="password"
+                      required
+                      value={currentPw}
+                      onChange={(e) => setCurrentPw(e.target.value)}
+                      placeholder="Current password"
+                      className="h-10 px-3 text-xs bg-white border border-slate-300 rounded-lg text-[#0F172A] focus:outline-none focus:border-[#15803D]"
+                    />
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      value={newPw}
+                      onChange={(e) => setNewPw(e.target.value)}
+                      placeholder="New password (8+ characters)"
+                      className="h-10 px-3 text-xs bg-white border border-slate-300 rounded-lg text-[#0F172A] focus:outline-none focus:border-[#15803D]"
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    {pwFeedback ? (
+                      <p
+                        className={`text-xs ${
+                          pwFeedback.type === 'success' ? 'text-[#15803D]' : 'text-red-700'
+                        }`}
+                      >
+                        {pwFeedback.text}
+                      </p>
+                    ) : (
+                      <span />
+                    )}
+                    <button
+                      type="submit"
+                      disabled={changingPw}
+                      className="h-9 px-4 text-xs font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-50 cursor-pointer"
+                    >
+                      {changingPw ? 'Updating...' : 'Save New Password'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
               {/* Multi-Email Notification Settings */}
               <div className="p-5 rounded-xl border border-slate-200 bg-[#F8FAFC] space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -541,17 +865,15 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
                     </p>
                   </div>
 
-                  {isPrimaryOwner && (
-                    <button
-                      type="button"
-                      disabled={testingEmail}
-                      onClick={handleSendTestEmail}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F172A] bg-white border border-slate-300 rounded-lg hover:border-[#0F172A] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Send className="w-3.5 h-3.5 text-[#15803D]" />
-                      <span>{testingEmail ? 'Sending Test...' : 'Send Test Email'}</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={testingEmail}
+                    onClick={handleSendTestEmail}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#0F172A] bg-white border border-slate-300 rounded-lg hover:border-[#0F172A] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Send className="w-3.5 h-3.5 text-[#15803D]" />
+                    <span>{testingEmail ? 'Sending Test...' : 'Send Test Email'}</span>
+                  </button>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -561,7 +883,7 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
                       className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-xs font-mono text-slate-800"
                     >
                       <span>{email}</span>
-                      {isPrimaryOwner && recipients.length > 1 && (
+                      {recipients.length > 1 && (
                         <button
                           type="button"
                           disabled={savingRecipients}
@@ -576,25 +898,23 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
                   ))}
                 </div>
 
-                {isPrimaryOwner && (
-                  <form onSubmit={handleAddRecipient} className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="email"
-                      value={newRecipient}
-                      onChange={(e) => setNewRecipient(e.target.value)}
-                      placeholder="Add another email to receive quote alerts (e.g., team@example.com)"
-                      className="flex-1 h-10 px-3.5 text-xs bg-white border border-slate-300 rounded-lg text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:border-[#15803D]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={savingRecipients}
-                      className="inline-flex items-center justify-center gap-1.5 h-10 px-4 text-xs font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>{savingRecipients ? 'Saving...' : 'Add Recipient Email'}</span>
-                    </button>
-                  </form>
-                )}
+                <form onSubmit={handleAddRecipient} className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="email"
+                    value={newRecipient}
+                    onChange={(e) => setNewRecipient(e.target.value)}
+                    placeholder="Add another email to receive quote alerts (e.g., team@example.com)"
+                    className="flex-1 h-10 px-3.5 text-xs bg-white border border-slate-300 rounded-lg text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:border-[#15803D]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingRecipients}
+                    className="inline-flex items-center justify-center gap-1.5 h-10 px-4 text-xs font-semibold text-white bg-[#15803D] rounded-lg hover:bg-[#166534] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>{savingRecipients ? 'Saving...' : 'Add Recipient Email'}</span>
+                  </button>
+                </form>
 
                 {recipientFeedback && (
                   <p
@@ -632,28 +952,22 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
                   </a>
                 </div>
 
-                {isPrimaryOwner ? (
-                  <form onSubmit={handleSaveFacebookUrl} className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      type="url"
-                      value={draftFacebookUrl}
-                      onChange={(e) => setDraftFacebookUrl(e.target.value)}
-                      placeholder="https://www.facebook.com/YourPageName"
-                      className="flex-1 h-10 px-3.5 text-xs bg-white border border-slate-300 rounded-lg text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:border-[#15803D]"
-                    />
-                    <button
-                      type="submit"
-                      disabled={savingFacebook}
-                      className="h-10 px-4 text-xs font-semibold text-white bg-[#1877F2] rounded-lg hover:bg-[#166FE5] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      {savingFacebook ? 'Saving...' : 'Save Facebook Link'}
-                    </button>
-                  </form>
-                ) : (
-                  <p className="text-xs font-mono text-slate-700 break-all bg-white border border-slate-200 rounded-lg px-3 py-2">
-                    {facebookUrl}
-                  </p>
-                )}
+                <form onSubmit={handleSaveFacebookUrl} className="flex flex-col sm:flex-row gap-2.5">
+                  <input
+                    type="url"
+                    value={draftFacebookUrl}
+                    onChange={(e) => setDraftFacebookUrl(e.target.value)}
+                    placeholder="https://www.facebook.com/YourPageName"
+                    className="flex-1 h-10 px-3.5 text-xs bg-white border border-slate-300 rounded-lg text-[#0F172A] placeholder:text-slate-400 focus:outline-none focus:border-[#15803D]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={savingFacebook}
+                    className="h-10 px-4 text-xs font-semibold text-white bg-[#1877F2] rounded-lg hover:bg-[#166FE5] disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {savingFacebook ? 'Saving...' : 'Save Facebook Link'}
+                  </button>
+                </form>
 
                 {facebookFeedback && (
                   <p
@@ -688,22 +1002,28 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={fetchQuotes}
-                  disabled={loading}
+                  onClick={() => fetchQuotes(ownerToken)}
+                  disabled={loadingQuotes}
                   className="px-3.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
                 >
-                  {loading ? 'Refreshing...' : 'Refresh List'}
+                  {loadingQuotes ? 'Refreshing...' : 'Refresh List'}
                 </button>
               </div>
 
-              {loading ? (
+              {quotesError && (
+                <p className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-3">
+                  {quotesError}
+                </p>
+              )}
+
+              {loadingQuotes ? (
                 <div className="py-12 flex items-center justify-center text-slate-500 gap-2 text-sm">
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>Loading quote requests...</span>
                 </div>
               ) : filteredQuotes.length === 0 ? (
                 <div className="py-12 text-center border border-dashed border-slate-300 rounded-xl text-sm text-slate-500">
-                  No quote requests match this filter.
+                  No quote requests match this filter yet.
                 </div>
               ) : (
                 <div className="space-y-4">
@@ -843,35 +1163,34 @@ export const OwnerPortalModal: React.FC<OwnerPortalModalProps> = ({
                             Save Note
                           </button>
 
-                          {isPrimaryOwner &&
-                            (confirmDeleteId === q.id ? (
-                              <div className="flex items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  disabled={savingId === q.id}
-                                  onClick={() => handleDeleteQuote(q.id)}
-                                  className="h-9 px-3 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
-                                >
-                                  Confirm
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(null)}
-                                  className="h-9 px-2.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                            ) : (
+                          {confirmDeleteId === q.id ? (
+                            <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
-                                aria-label={`Delete quote ${q.referenceCode}`}
-                                onClick={() => setConfirmDeleteId(q.id)}
-                                className="h-9 w-9 inline-flex items-center justify-center text-slate-500 hover:text-red-600 border border-slate-200 bg-white rounded-lg cursor-pointer"
+                                disabled={savingId === q.id}
+                                onClick={() => handleDeleteQuote(q.id)}
+                                className="h-9 px-3 text-xs font-semibold text-white bg-red-600 rounded-lg hover:bg-red-700 cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                Confirm
                               </button>
-                            ))}
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(null)}
+                                className="h-9 px-2.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              aria-label={`Delete quote ${q.referenceCode}`}
+                              onClick={() => setConfirmDeleteId(q.id)}
+                              className="h-9 w-9 inline-flex items-center justify-center text-slate-500 hover:text-red-600 border border-slate-200 bg-white rounded-lg cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );

@@ -63,7 +63,7 @@ export interface TeamMember {
 export const TEAM_MEMBERS: TeamMember[] = [
   { name: 'Christopher Boles', role: 'Owner & Founder (Est. 2009)' },
   { name: 'Lee Estep', role: 'Sales & Estimates' },
-  { name: 'Katy Katz', role: 'Office Manager', phone: '336-893-8607' },
+  { name: 'Katie Katz', role: 'Office Manager', phone: '336-893-8607' },
 ];
 
 export const AFFILIATES: string[] = [

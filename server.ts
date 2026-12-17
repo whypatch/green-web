@@ -1,10 +1,9 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import { getApp, getApps, initializeApp } from 'firebase-admin/app';
-import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import nodemailer from 'nodemailer';
 
 dotenv.config();
@@ -12,10 +11,10 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const OWNER_EMAIL = 'patricklc2006@gmail.com';
-const TEAM_EMAILS = ['patricklc2006@gmail.com', 'gphsllc@gmail.com'];
+const OWNER_EMAIL = 'Patricklc2006@gmail.com';
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const REF_CODE_REGEX = /^GP-[A-Z0-9]{4,10}$/;
+const QUOTE_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 const PHONE_REGEX = /^[0-9+()\-\s.]{7,32}$/;
 const POSTAL_REGEX = /^[a-zA-Z0-9\s\-]{3,20}$/;
 
@@ -32,6 +31,17 @@ const ALLOWED_SERVICES = new Set([
   'junk-removal',
   'mold-prevention-plans',
 ]);
+
+const ALLOWED_PROPERTY_TYPES = new Set([
+  'single-family',
+  'townhome-condo',
+  'new-construction',
+  'addition-remodel',
+]);
+const ALLOWED_DUKE_STATUS = new Set(['yes', 'no', 'unsure']);
+const ALLOWED_TIMELINES = new Set(['urgent', 'standard', 'planning']);
+const ALLOWED_BUDGETS = new Set(['custom-sq-ft', 'under-2.5k', '2.5k-6k', '6k-15k', '15k-plus']);
+const ALLOWED_QUOTE_STATUSES = new Set(['new', 'reviewing', 'scheduled', 'quoted', 'archived']);
 
 const SERVICE_LABELS: Record<string, string> = {
   'attic-insulation': 'Attic Insulation',
@@ -50,6 +60,9 @@ const SERVICE_LABELS: Record<string, string> = {
 const DATA_DIR = path.resolve(__dirname, 'data');
 const SETTINGS_PATH = path.resolve(DATA_DIR, 'notification-settings.json');
 const SITE_SETTINGS_PATH = path.resolve(DATA_DIR, 'site-settings.json');
+const OWNER_AUTH_PATH = path.resolve(DATA_DIR, 'owner-auth.json');
+const QUOTES_PATH = path.resolve(DATA_DIR, 'quotes.json');
+
 const DEFAULT_FACEBOOK_URL =
   'https://www.facebook.com/search/pages/?q=Green%20Planet%20Insulation%20LLC';
 const ALLOWED_FACEBOOK_HOSTS = new Set([
@@ -60,6 +73,11 @@ const ALLOWED_FACEBOOK_HOSTS = new Set([
   'fb.com',
   'www.fb.com',
 ]);
+
+// Ephemeral fallback signing key when OWNER_SESSION_SECRET is not provided in env
+const SESSION_SECRET =
+  process.env.OWNER_SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
 
 interface NotificationSettings {
   recipients: string[];
@@ -73,29 +91,135 @@ interface SiteSettings {
   updatedBy: string;
 }
 
-interface AuthenticatedRequest extends Request {
-  authToken?: DecodedIdToken;
+interface OwnerAuthRecord {
+  salt: string;
+  hash: string;
+  createdAt: string;
 }
 
-function loadFirebaseProjectId(): string | null {
+interface StoredQuoteRecord {
+  id: string;
+  referenceCode: string;
+  customerName: string;
+  customerEmail: string;
+  customerPhone: string;
+  postalCode: string;
+  propertyType: string;
+  dukeEnergyCustomer: string;
+  services: string[];
+  timeline: string;
+  budgetRange: string;
+  estimatedSqFt: number;
+  estimatedAtticInches: number | null;
+  projectNotes: string;
+  status: string;
+  adminNotes: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+function ensureDataDir(): void {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function isEnvPasswordConfigured(): boolean {
+  return Boolean(process.env.OWNER_PASSWORD && process.env.OWNER_PASSWORD.trim().length > 0);
+}
+
+function readOwnerAuthRecord(): OwnerAuthRecord | null {
   try {
-    const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
-    if (!fs.existsSync(configPath)) return null;
-    const raw = JSON.parse(fs.readFileSync(configPath, 'utf8')) as { projectId?: string };
-    if (!raw.projectId || raw.projectId === 'remixed-project-id') return null;
-    return raw.projectId;
+    if (!fs.existsSync(OWNER_AUTH_PATH)) return null;
+    const raw = JSON.parse(fs.readFileSync(OWNER_AUTH_PATH, 'utf8')) as Partial<OwnerAuthRecord>;
+    if (
+      typeof raw.salt === 'string' &&
+      raw.salt.length >= 16 &&
+      typeof raw.hash === 'string' &&
+      raw.hash.length === 128
+    ) {
+      return {
+        salt: raw.salt,
+        hash: raw.hash,
+        createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : new Date().toISOString(),
+      };
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-const projectId = loadFirebaseProjectId();
-const adminApp = projectId
-  ? getApps().length
-    ? getApp()
-    : initializeApp({ projectId })
-  : null;
-const adminAuth = adminApp ? getAuth(adminApp) : null;
+function hashPasswordWithScrypt(password: string): OwnerAuthRecord {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return {
+    salt,
+    hash: derived,
+    createdAt: new Date().toISOString(),
+  };
+}
+
+function constantTimeStringEqual(a: string, b: string): boolean {
+  const digestA = crypto.createHash('sha256').update(a, 'utf8').digest();
+  const digestB = crypto.createHash('sha256').update(b, 'utf8').digest();
+  return crypto.timingSafeEqual(digestA, digestB);
+}
+
+function verifyOwnerPassword(candidate: string): boolean {
+  if (!candidate) return false;
+  if (isEnvPasswordConfigured()) {
+    return constantTimeStringEqual(candidate, process.env.OWNER_PASSWORD!.trim());
+  }
+  const record = readOwnerAuthRecord();
+  if (!record) return false;
+  const candidateHash = crypto.scryptSync(candidate, record.salt, 64);
+  const storedHash = Buffer.from(record.hash, 'hex');
+  if (candidateHash.length !== storedHash.length) return false;
+  return crypto.timingSafeEqual(candidateHash, storedHash);
+}
+
+function getAuthMode(): 'env' | 'claimed' | 'setup_required' {
+  if (isEnvPasswordConfigured()) return 'env';
+  if (readOwnerAuthRecord()) return 'claimed';
+  return 'setup_required';
+}
+
+function createOwnerSessionToken(): string {
+  const now = Date.now();
+  const payload = Buffer.from(
+    JSON.stringify({ role: 'owner', iat: now, exp: now + SESSION_TTL_MS }),
+    'utf8',
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifyOwnerSessionToken(token: string): boolean {
+  const dotIdx = token.indexOf('.');
+  if (dotIdx <= 0) return false;
+  const payload = token.slice(0, dotIdx);
+  const sig = token.slice(dotIdx + 1);
+  if (!payload || !sig) return false;
+  const expectedSig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(payload)
+    .digest('base64url');
+  const sigBuf = Buffer.from(sig, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+    return false;
+  }
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
+      role?: string;
+      exp?: number;
+    };
+    return parsed.role === 'owner' && typeof parsed.exp === 'number' && Date.now() < parsed.exp;
+  } catch {
+    return false;
+  }
+}
 
 function sanitizeRecipients(input: unknown): string[] {
   if (!Array.isArray(input)) return [];
@@ -123,12 +247,15 @@ function getDefaultRecipients(): string[] {
 function readNotificationSettings(): NotificationSettings {
   try {
     if (fs.existsSync(SETTINGS_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8')) as Partial<NotificationSettings>;
+      const parsed = JSON.parse(
+        fs.readFileSync(SETTINGS_PATH, 'utf8'),
+      ) as Partial<NotificationSettings>;
       const recipients = sanitizeRecipients(parsed.recipients);
       if (recipients.length > 0) {
         return {
           recipients,
-          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+          updatedAt:
+            typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
           updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : OWNER_EMAIL,
         };
       }
@@ -144,9 +271,7 @@ function readNotificationSettings(): NotificationSettings {
 }
 
 function writeNotificationSettings(recipients: string[], updatedBy: string): NotificationSettings {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
+  ensureDataDir();
   const next: NotificationSettings = {
     recipients,
     updatedAt: new Date().toISOString(),
@@ -182,7 +307,8 @@ function readSiteSettings(): SiteSettings {
       if (facebookUrl) {
         return {
           facebookUrl,
-          updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
+          updatedAt:
+            typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date().toISOString(),
           updatedBy: typeof parsed.updatedBy === 'string' ? parsed.updatedBy : OWNER_EMAIL,
         };
       }
@@ -199,9 +325,7 @@ function readSiteSettings(): SiteSettings {
 }
 
 function writeSiteSettings(facebookUrl: string, updatedBy: string): SiteSettings {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-  }
+  ensureDataDir();
   const next: SiteSettings = {
     facebookUrl,
     updatedAt: new Date().toISOString(),
@@ -209,6 +333,25 @@ function writeSiteSettings(facebookUrl: string, updatedBy: string): SiteSettings
   };
   fs.writeFileSync(SITE_SETTINGS_PATH, JSON.stringify(next, null, 2), 'utf8');
   return next;
+}
+
+function readQuotes(): StoredQuoteRecord[] {
+  try {
+    if (!fs.existsSync(QUOTES_PATH)) return [];
+    const parsed = JSON.parse(fs.readFileSync(QUOTES_PATH, 'utf8'));
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is StoredQuoteRecord =>
+        Boolean(item) && typeof item.id === 'string' && typeof item.referenceCode === 'string',
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeQuotes(quotes: StoredQuoteRecord[]): void {
+  ensureDataDir();
+  fs.writeFileSync(QUOTES_PATH, JSON.stringify(quotes, null, 2), 'utf8');
 }
 
 function detectEmailProvider(): 'resend' | 'smtp' | 'unconfigured' {
@@ -285,7 +428,9 @@ async function sendEmailToRecipients(
   if (provider === 'smtp') {
     const user = process.env.SMTP_USER!.trim();
     const pass = process.env.SMTP_PASS!.trim();
-    const host = (process.env.SMTP_HOST || (user.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '')).trim();
+    const host = (
+      process.env.SMTP_HOST || (user.toLowerCase().endsWith('@gmail.com') ? 'smtp.gmail.com' : '')
+    ).trim();
     if (!host) {
       return {
         delivered: false,
@@ -321,65 +466,109 @@ async function sendEmailToRecipients(
   };
 }
 
-// In-memory IP rate limiter for public /api/quotes/notify endpoint
-const notifyWindowMap = new Map<string, number[]>();
-const NOTIFY_WINDOW_MS = 15 * 60 * 1000;
-const NOTIFY_MAX_REQUESTS = 10;
-
-function checkNotifyRateLimit(ip: string): boolean {
-  const now = Date.now();
-  const existing = (notifyWindowMap.get(ip) || []).filter((ts) => now - ts < NOTIFY_WINDOW_MS);
-  if (existing.length >= NOTIFY_MAX_REQUESTS) {
-    notifyWindowMap.set(ip, existing);
-    return false;
-  }
-  existing.push(now);
-  notifyWindowMap.set(ip, existing);
-  return true;
+// In-memory IP rate limiters
+const RATE_WINDOW_MS = 15 * 60 * 1000;
+function createRateLimiter(maxRequests: number) {
+  const windowMap = new Map<string, number[]>();
+  return (ip: string): boolean => {
+    const now = Date.now();
+    const existing = (windowMap.get(ip) || []).filter((ts) => now - ts < RATE_WINDOW_MS);
+    if (existing.length >= maxRequests) {
+      windowMap.set(ip, existing);
+      return false;
+    }
+    existing.push(now);
+    windowMap.set(ip, existing);
+    return true;
+  };
 }
 
-async function requireTeamAuth(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  if (!adminAuth) {
-    res.status(503).json({ error: 'Firebase authentication is not configured on the server.' });
-    return;
-  }
+const checkQuoteRateLimit = createRateLimiter(10);
+const checkAuthRateLimit = createRateLimiter(10);
+
+function requireOwnerAuth(req: Request, res: Response, next: NextFunction): void {
   const authHeader = req.headers.authorization || '';
   const match = authHeader.match(/^Bearer\s+(.+)$/i);
-  if (!match) {
-    res.status(401).json({ error: 'Missing Authorization Bearer token.' });
+  if (!match || !verifyOwnerSessionToken(match[1])) {
+    res.status(401).json({ error: 'Owner password session required.' });
     return;
   }
-  try {
-    const decoded = await adminAuth.verifyIdToken(match[1]);
-    const email = (decoded.email || '').toLowerCase();
-    if (!decoded.email_verified || !TEAM_EMAILS.includes(email)) {
-      res.status(403).json({ error: 'Authorized team account required.' });
-      return;
-    }
-    req.authToken = decoded;
-    next();
-  } catch {
-    res.status(401).json({ error: 'Invalid or expired authentication token.' });
-  }
+  next();
 }
 
-async function requireOwnerAuth(
-  req: AuthenticatedRequest,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  await requireTeamAuth(req, res, () => {
-    const email = (req.authToken?.email || '').toLowerCase();
-    if (email !== OWNER_EMAIL) {
-      res.status(403).json({ error: 'Owner permissions required to update notification recipients.' });
-      return;
-    }
-    next();
-  });
+function validateAndNormalizeQuotePayload(body: Record<string, unknown>): StoredQuoteRecord | null {
+  const rawId = typeof body.id === 'string' ? body.id.trim() : '';
+  const id = rawId && QUOTE_ID_REGEX.test(rawId) ? rawId : `q_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+  const referenceCode = typeof body.referenceCode === 'string' ? body.referenceCode.trim() : '';
+  const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
+  const customerEmail = typeof body.customerEmail === 'string' ? body.customerEmail.trim() : '';
+  const customerPhone = typeof body.customerPhone === 'string' ? body.customerPhone.trim() : '';
+  const postalCode = typeof body.postalCode === 'string' ? body.postalCode.trim() : '';
+  const propertyType = typeof body.propertyType === 'string' ? body.propertyType.trim() : '';
+  const dukeEnergyCustomer =
+    typeof body.dukeEnergyCustomer === 'string' ? body.dukeEnergyCustomer.trim() : '';
+  const timeline = typeof body.timeline === 'string' ? body.timeline.trim() : '';
+  const budgetRange =
+    typeof body.budgetRange === 'string' && ALLOWED_BUDGETS.has(body.budgetRange.trim())
+      ? body.budgetRange.trim()
+      : 'custom-sq-ft';
+  const projectNotes = typeof body.projectNotes === 'string' ? body.projectNotes.trim() : '';
+  const estimatedSqFt = Number(body.estimatedSqFt);
+  const estimatedAtticInches =
+    body.estimatedAtticInches === null || body.estimatedAtticInches === undefined
+      ? null
+      : Number(body.estimatedAtticInches);
+  const services = Array.isArray(body.services)
+    ? body.services.filter((s): s is string => typeof s === 'string' && ALLOWED_SERVICES.has(s))
+    : [];
+
+  if (
+    !REF_CODE_REGEX.test(referenceCode) ||
+    customerName.length < 2 ||
+    customerName.length > 100 ||
+    !EMAIL_REGEX.test(customerEmail) ||
+    customerEmail.length > 160 ||
+    !PHONE_REGEX.test(customerPhone) ||
+    !POSTAL_REGEX.test(postalCode) ||
+    !ALLOWED_PROPERTY_TYPES.has(propertyType) ||
+    !ALLOWED_DUKE_STATUS.has(dukeEnergyCustomer) ||
+    !ALLOWED_TIMELINES.has(timeline) ||
+    services.length < 1 ||
+    services.length > 10 ||
+    !Number.isFinite(estimatedSqFt) ||
+    estimatedSqFt < 50 ||
+    estimatedSqFt > 25000 ||
+    (estimatedAtticInches !== null &&
+      (!Number.isFinite(estimatedAtticInches) ||
+        estimatedAtticInches < 0 ||
+        estimatedAtticInches > 36)) ||
+    projectNotes.length < 10 ||
+    projectNotes.length > 2000
+  ) {
+    return null;
+  }
+
+  const nowIso = new Date().toISOString();
+  return {
+    id,
+    referenceCode,
+    customerName,
+    customerEmail,
+    customerPhone,
+    postalCode,
+    propertyType,
+    dukeEnergyCustomer,
+    services,
+    timeline,
+    budgetRange,
+    estimatedSqFt: Math.round(estimatedSqFt),
+    estimatedAtticInches: estimatedAtticInches !== null ? Math.round(estimatedAtticInches) : null,
+    projectNotes,
+    status: 'new',
+    adminNotes: '',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
 }
 
 async function startServer() {
@@ -391,12 +580,13 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Public site settings (Facebook link)
   app.get('/api/site-settings', (_req, res) => {
     const settings = readSiteSettings();
     res.json({ facebookUrl: settings.facebookUrl });
   });
 
-  app.put('/api/site-settings', requireOwnerAuth, (req: AuthenticatedRequest, res) => {
+  app.put('/api/site-settings', requireOwnerAuth, (req, res) => {
     const facebookUrl = sanitizeFacebookUrl(req.body?.facebookUrl);
     if (!facebookUrl) {
       res.status(400).json({
@@ -404,8 +594,7 @@ async function startServer() {
       });
       return;
     }
-    const updatedBy = req.authToken?.email || OWNER_EMAIL;
-    const saved = writeSiteSettings(facebookUrl, updatedBy);
+    const saved = writeSiteSettings(facebookUrl, 'owner');
     res.json({
       facebookUrl: saved.facebookUrl,
       updatedAt: saved.updatedAt,
@@ -413,26 +602,184 @@ async function startServer() {
     });
   });
 
-  app.get('/api/notification-settings', requireTeamAuth, (req: AuthenticatedRequest, res) => {
+  // Owner password auth status, one-time first-run claim, login, and password change
+  app.get('/api/owner/auth-status', (_req, res) => {
+    const mode = getAuthMode();
+    res.json({
+      configured: mode !== 'setup_required',
+      mode,
+    });
+  });
+
+  app.post('/api/owner/setup', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Too many attempts. Please wait a few minutes and try again.' });
+      return;
+    }
+
+    if (isEnvPasswordConfigured() || fs.existsSync(OWNER_AUTH_PATH)) {
+      res.status(409).json({ error: 'An owner password has already been configured.' });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (password.length < 8 || password.length > 128) {
+      res.status(400).json({ error: 'Choose a password between 8 and 128 characters.' });
+      return;
+    }
+
+    ensureDataDir();
+    const record = hashPasswordWithScrypt(password);
+    try {
+      fs.writeFileSync(OWNER_AUTH_PATH, JSON.stringify(record, null, 2), {
+        encoding: 'utf8',
+        flag: 'wx',
+        mode: 0o600,
+      });
+    } catch {
+      res.status(409).json({ error: 'An owner password has already been configured.' });
+      return;
+    }
+
+    res.json({
+      token: createOwnerSessionToken(),
+      mode: 'claimed',
+    });
+  });
+
+  app.post('/api/owner/login', (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkAuthRateLimit(clientIp)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes.' });
+      return;
+    }
+
+    const mode = getAuthMode();
+    if (mode === 'setup_required') {
+      res.status(400).json({ error: 'Owner password is not set yet. Create one first.' });
+      return;
+    }
+
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    if (!password || password.length > 128 || !verifyOwnerPassword(password)) {
+      res.status(401).json({ error: 'Incorrect owner password.' });
+      return;
+    }
+
+    res.json({
+      token: createOwnerSessionToken(),
+      mode,
+    });
+  });
+
+  app.post('/api/owner/change-password', requireOwnerAuth, (req, res) => {
+    if (isEnvPasswordConfigured()) {
+      res.status(400).json({
+        error: 'Password is managed via OWNER_PASSWORD in AI Studio Settings -> Secrets.',
+      });
+      return;
+    }
+
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!verifyOwnerPassword(currentPassword)) {
+      res.status(401).json({ error: 'Current password is incorrect.' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    ensureDataDir();
+    const record = hashPasswordWithScrypt(newPassword);
+    fs.writeFileSync(OWNER_AUTH_PATH, JSON.stringify(record, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    res.json({ ok: true });
+  });
+
+  // Protected Owner Quote Console endpoints
+  app.get('/api/owner/quotes', requireOwnerAuth, (_req, res) => {
+    const quotes = readQuotes().sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
+    res.json({ quotes });
+  });
+
+  app.patch('/api/owner/quotes/:id', requireOwnerAuth, (req, res) => {
+    const id = req.params.id;
+    if (!QUOTE_ID_REGEX.test(id)) {
+      res.status(400).json({ error: 'Invalid quote ID.' });
+      return;
+    }
+
+    const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+    const nextNotes =
+      typeof req.body?.adminNotes === 'string' ? req.body.adminNotes.trim().slice(0, 1000) : '';
+
+    if (!ALLOWED_QUOTE_STATUSES.has(nextStatus)) {
+      res.status(400).json({ error: 'Invalid quote status.' });
+      return;
+    }
+
+    const quotes = readQuotes();
+    const idx = quotes.findIndex((q) => q.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Quote not found.' });
+      return;
+    }
+
+    quotes[idx] = {
+      ...quotes[idx],
+      status: nextStatus,
+      adminNotes: nextNotes,
+      updatedAt: new Date().toISOString(),
+    };
+    writeQuotes(quotes);
+    res.json({ quote: quotes[idx] });
+  });
+
+  app.delete('/api/owner/quotes/:id', requireOwnerAuth, (req, res) => {
+    const id = req.params.id;
+    if (!QUOTE_ID_REGEX.test(id)) {
+      res.status(400).json({ error: 'Invalid quote ID.' });
+      return;
+    }
+
+    const quotes = readQuotes();
+    const nextQuotes = quotes.filter((q) => q.id !== id);
+    if (nextQuotes.length === quotes.length) {
+      res.status(404).json({ error: 'Quote not found.' });
+      return;
+    }
+    writeQuotes(nextQuotes);
+    res.json({ ok: true });
+  });
+
+  // Protected Notification Settings
+  app.get('/api/notification-settings', requireOwnerAuth, (_req, res) => {
     const settings = readNotificationSettings();
-    const email = (req.authToken?.email || '').toLowerCase();
     res.json({
       recipients: settings.recipients,
       updatedAt: settings.updatedAt,
       updatedBy: settings.updatedBy,
       emailProvider: detectEmailProvider(),
-      isOwner: email === OWNER_EMAIL,
+      isOwner: true,
     });
   });
 
-  app.put('/api/notification-settings', requireOwnerAuth, (req: AuthenticatedRequest, res) => {
+  app.put('/api/notification-settings', requireOwnerAuth, (req, res) => {
     const recipients = sanitizeRecipients(req.body?.recipients);
     if (recipients.length === 0) {
       res.status(400).json({ error: 'Provide at least 1 valid recipient email address (up to 15).' });
       return;
     }
-    const updatedBy = req.authToken?.email || OWNER_EMAIL;
-    const saved = writeNotificationSettings(recipients, updatedBy);
+    const saved = writeNotificationSettings(recipients, 'owner');
     res.json({
       recipients: saved.recipients,
       updatedAt: saved.updatedAt,
@@ -442,16 +789,16 @@ async function startServer() {
     });
   });
 
-  app.post('/api/notification-settings/test', requireOwnerAuth, async (req: AuthenticatedRequest, res) => {
+  app.post('/api/notification-settings/test', requireOwnerAuth, async (_req, res) => {
     const settings = readNotificationSettings();
     try {
       const result = await sendEmailToRecipients(
         settings.recipients,
         'Green Planet Home Insulation LLC — Quote Email Notification Test',
-        `This is a test notification sent by ${req.authToken?.email || OWNER_EMAIL}. New customer quote requests will be emailed to: ${settings.recipients.join(', ')}.`,
+        `This is a test notification from the Owner Quote Console. New customer quote requests will be emailed to: ${settings.recipients.join(', ')}.`,
         `<div style="font-family:sans-serif;max-width:560px;padding:16px;color:#0F172A;">
           <h2 style="margin:0 0 8px;">Green Planet Home Insulation LLC — Notification Test</h2>
-          <p style="margin:0 0 12px;color:#475569;">Triggered by ${escapeHtml(req.authToken?.email || OWNER_EMAIL)}.</p>
+          <p style="margin:0 0 12px;color:#475569;">Triggered from the Owner Quote Console.</p>
           <p style="margin:0;">Active recipient list (${settings.recipients.length}): <strong>${escapeHtml(settings.recipients.join(', '))}</strong></p>
         </div>`,
       );
@@ -468,96 +815,70 @@ async function startServer() {
     }
   });
 
-  app.post('/api/quotes/notify', async (req, res) => {
+  // Public quote submission + email notification dispatch
+  const handleQuoteSubmission = async (req: Request, res: Response) => {
     const clientIp = req.ip || 'unknown';
-    if (!checkNotifyRateLimit(clientIp)) {
+    if (!checkQuoteRateLimit(clientIp)) {
       res.status(429).json({ error: 'Too many requests. Please wait a moment and try again.' });
       return;
     }
 
-    const body = req.body as Record<string, unknown>;
-    const referenceCode = typeof body.referenceCode === 'string' ? body.referenceCode.trim() : '';
-    const customerName = typeof body.customerName === 'string' ? body.customerName.trim() : '';
-    const customerEmail = typeof body.customerEmail === 'string' ? body.customerEmail.trim() : '';
-    const customerPhone = typeof body.customerPhone === 'string' ? body.customerPhone.trim() : '';
-    const postalCode = typeof body.postalCode === 'string' ? body.postalCode.trim() : '';
-    const propertyType = typeof body.propertyType === 'string' ? body.propertyType.trim() : '';
-    const dukeEnergyCustomer = typeof body.dukeEnergyCustomer === 'string' ? body.dukeEnergyCustomer.trim() : '';
-    const timeline = typeof body.timeline === 'string' ? body.timeline.trim() : '';
-    const projectNotes = typeof body.projectNotes === 'string' ? body.projectNotes.trim() : '';
-    const estimatedSqFt = Number(body.estimatedSqFt);
-    const estimatedAtticInches =
-      body.estimatedAtticInches === null || body.estimatedAtticInches === undefined
-        ? null
-        : Number(body.estimatedAtticInches);
-    const services = Array.isArray(body.services)
-      ? body.services.filter((s): s is string => typeof s === 'string' && ALLOWED_SERVICES.has(s))
-      : [];
-
-    if (
-      !REF_CODE_REGEX.test(referenceCode) ||
-      customerName.length < 2 ||
-      customerName.length > 100 ||
-      !EMAIL_REGEX.test(customerEmail) ||
-      customerEmail.length > 160 ||
-      !PHONE_REGEX.test(customerPhone) ||
-      !POSTAL_REGEX.test(postalCode) ||
-      services.length < 1 ||
-      services.length > 10 ||
-      !Number.isFinite(estimatedSqFt) ||
-      estimatedSqFt < 50 ||
-      estimatedSqFt > 25000 ||
-      (estimatedAtticInches !== null &&
-        (!Number.isFinite(estimatedAtticInches) || estimatedAtticInches < 0 || estimatedAtticInches > 36)) ||
-      projectNotes.length < 10 ||
-      projectNotes.length > 2000
-    ) {
-      res.status(400).json({ error: 'Invalid quote notification payload.' });
+    const body = (req.body || {}) as Record<string, unknown>;
+    const normalized = validateAndNormalizeQuotePayload(body);
+    if (!normalized) {
+      res.status(400).json({ error: 'Invalid quote submission payload.' });
       return;
     }
 
-    const serviceNames = services.map((id) => SERVICE_LABELS[id] || id);
+    const existingQuotes = readQuotes();
+    if (!existingQuotes.some((q) => q.id === normalized.id)) {
+      writeQuotes([normalized, ...existingQuotes].slice(0, 500));
+    }
+
+    const serviceNames = normalized.services.map((id) => SERVICE_LABELS[id] || id);
     const settings = readNotificationSettings();
-    const subject = `New Quote Request ${referenceCode} — ${customerName} (${postalCode})`;
+    const subject = `New Quote Request ${normalized.referenceCode} — ${normalized.customerName} (${normalized.postalCode})`;
 
     const textLines = [
-      `New Residential Quote Request (${referenceCode})`,
-      `Customer: ${customerName}`,
-      `Email: ${customerEmail}`,
-      `Phone: ${customerPhone}`,
-      `ZIP Code: ${postalCode}`,
-      `Property Type: ${propertyType}`,
-      `Area: ${Math.round(estimatedSqFt).toLocaleString()} sq ft`,
-      ...(estimatedAtticInches !== null ? [`Existing Attic Depth: ${estimatedAtticInches} in`] : []),
-      `Duke Energy: ${dukeEnergyCustomer}`,
-      `Timeline: ${timeline}`,
+      `New Residential Quote Request (${normalized.referenceCode})`,
+      `Customer: ${normalized.customerName}`,
+      `Email: ${normalized.customerEmail}`,
+      `Phone: ${normalized.customerPhone}`,
+      `ZIP Code: ${normalized.postalCode}`,
+      `Property Type: ${normalized.propertyType}`,
+      `Area: ${normalized.estimatedSqFt.toLocaleString()} sq ft`,
+      ...(normalized.estimatedAtticInches !== null
+        ? [`Existing Attic Depth: ${normalized.estimatedAtticInches} in`]
+        : []),
+      `Duke Energy: ${normalized.dukeEnergyCustomer}`,
+      `Timeline: ${normalized.timeline}`,
       `Services: ${serviceNames.join(', ')}`,
-      `Notes: ${projectNotes}`,
+      `Notes: ${normalized.projectNotes}`,
     ];
 
     const htmlBody = `
       <div style="font-family:Arial,sans-serif;max-width:600px;color:#0F172A;line-height:1.5;">
-        <h2 style="margin:0 0 12px;color:#15803D;">New Quote Request: ${escapeHtml(referenceCode)}</h2>
+        <h2 style="margin:0 0 12px;color:#15803D;">New Quote Request: ${escapeHtml(normalized.referenceCode)}</h2>
         <p style="margin:0 0 16px;">A customer submitted a quote request on the Green Planet Home Insulation LLC website.</p>
         <table style="width:100%;border-collapse:collapse;margin-bottom:16px;font-size:14px;">
-          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Customer</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;font-weight:600;">${escapeHtml(customerName)}</td></tr>
-          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Email</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(customerEmail)}</td></tr>
-          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Phone</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(customerPhone)}</td></tr>
-          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">ZIP Code</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(postalCode)}</td></tr>
-          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Property Type</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(propertyType)}</td></tr>
-          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Approx Area</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${Math.round(estimatedSqFt).toLocaleString()} sq ft</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Customer</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;font-weight:600;">${escapeHtml(normalized.customerName)}</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Email</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(normalized.customerEmail)}</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Phone</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(normalized.customerPhone)}</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">ZIP Code</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(normalized.postalCode)}</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Property Type</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(normalized.propertyType)}</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Approx Area</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${normalized.estimatedSqFt.toLocaleString()} sq ft</td></tr>
           ${
-            estimatedAtticInches !== null
-              ? `<tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Existing Attic Depth</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(String(estimatedAtticInches))} in</td></tr>`
+            normalized.estimatedAtticInches !== null
+              ? `<tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Existing Attic Depth</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(String(normalized.estimatedAtticInches))} in</td></tr>`
               : ''
           }
-          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Duke Energy</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(dukeEnergyCustomer)}</td></tr>
-          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Timeline</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(timeline)}</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Duke Energy</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(normalized.dukeEnergyCustomer)}</td></tr>
+          <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Timeline</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(normalized.timeline)}</td></tr>
           <tr><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;color:#64748B;">Services</td><td style="padding:6px 8px;border-bottom:1px solid #E2E8F0;">${escapeHtml(serviceNames.join(' · '))}</td></tr>
         </table>
         <div style="padding:12px;background:#F8FAFC;border:1px solid #E2E8F0;border-radius:8px;">
           <strong style="display:block;margin-bottom:4px;font-size:13px;">Customer Notes:</strong>
-          <div style="font-size:14px;white-space:pre-wrap;">${escapeHtml(projectNotes)}</div>
+          <div style="font-size:14px;white-space:pre-wrap;">${escapeHtml(normalized.projectNotes)}</div>
         </div>
       </div>
     `;
@@ -568,21 +889,28 @@ async function startServer() {
         subject,
         textLines.join('\n'),
         htmlBody,
-        customerEmail,
+        normalized.customerEmail,
       );
       res.json({
+        ok: true,
+        id: normalized.id,
         ...result,
         recipientsCount: settings.recipients.length,
       });
     } catch (error) {
-      res.status(502).json({
+      res.json({
+        ok: true,
+        id: normalized.id,
         delivered: false,
         provider: detectEmailProvider(),
         recipientsCount: settings.recipients.length,
         reason: error instanceof Error ? error.message : 'Unable to send notification email.',
       });
     }
-  });
+  };
+
+  app.post('/api/quotes', handleQuoteSubmission);
+  app.post('/api/quotes/notify', handleQuoteSubmission);
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');
